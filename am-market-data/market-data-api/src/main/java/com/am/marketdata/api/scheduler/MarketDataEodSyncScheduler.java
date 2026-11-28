@@ -20,8 +20,8 @@ public class MarketDataEodSyncScheduler {
     private final java.util.Optional<com.am.marketdata.service.SymbolOrchestratorService> symbolOrchestratorService;
 
     /**
-     * If the application boots after 16:00 IST on a weekday (e.g. evening deployment or recovery restart),
-     * automatically trigger the EOD sync asynchronously so MongoDB & Redis receive today's closing snapshot
+     * If the application boots after 16:00 IST on a weekday or on a weekend (e.g. weekend deployment or recovery restart),
+     * automatically trigger the EOD sync asynchronously so MongoDB & Redis receive the latest settled closing snapshot
      * without waiting for user action or next day's cron.
      */
     @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
@@ -29,10 +29,10 @@ public class MarketDataEodSyncScheduler {
         java.time.ZonedDateTime istNow = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
         java.time.DayOfWeek day = istNow.getDayOfWeek();
         boolean isWeekday = day != java.time.DayOfWeek.SATURDAY && day != java.time.DayOfWeek.SUNDAY;
-        boolean isPostMarketEod = istNow.toLocalTime().isAfter(java.time.LocalTime.of(16, 0));
+        boolean isPostMarketEod = isWeekday ? istNow.toLocalTime().isAfter(java.time.LocalTime.of(16, 0)) : true;
 
-        if (isWeekday && isPostMarketEod) {
-            log.info("onApplicationReady", "Post-market startup detected past 16:00 IST. Initiating asynchronous catch-up EOD sync.");
+        if (isPostMarketEod) {
+            log.info("onApplicationReady", "Post-market or weekend startup detected. Initiating asynchronous catch-up EOD sync.");
             java.util.concurrent.CompletableFuture.runAsync(this::syncEodIndexPrices);
         }
     }
@@ -72,7 +72,7 @@ public class MarketDataEodSyncScheduler {
             if (allIndices.isEmpty()) {
                 log.warn(methodName, "No indices found in configuration. Falling back to default list.");
                 allIndices = Arrays.asList(
-                    "NIFTY 50", "NIFTY BANK", "NIFTY FIN SERVICE", "NIFTY IT", 
+                    "NIFTY 50", "NIFTY NEXT 50", "NIFTY BANK", "NIFTY FIN SERVICE", "NIFTY IT", 
                     "NIFTY 100", "NIFTY 200", "NIFTY 500", "NIFTY MIDCAP 100", 
                     "NIFTY SMLCAP 100"
                 );

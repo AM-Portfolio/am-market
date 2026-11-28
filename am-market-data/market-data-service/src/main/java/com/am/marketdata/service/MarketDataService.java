@@ -264,7 +264,16 @@ public class MarketDataService {
                 Map<String, OHLCQuote> result = retriever.retrieveData(tradingSymbols, timeFrame, forceRefresh);
 
                 if (result != null && !result.isEmpty()) {
-                    cacheService.overlayLatestPrices(result);
+                    // BIDIRECTIONAL CACHE HEALING & BROKER PRIORITY:
+                    // If quotes were fetched directly from the broker provider with forceRefresh=true,
+                    // the broker quote is authoritative. We immediately update Redis (cacheLatestPrices)
+                    // so Redis is healed with the fresh prices instead of being clobbered by stale snapshots.
+                    if (forceRefresh) {
+                        cacheService.cacheLatestPrices(result);
+                    } else {
+                        cacheService.overlayLatestPrices(result);
+                        cacheService.cacheLatestPrices(result);
+                    }
                     applyOfficialDailyCloseWhenMarketClosed(result);
                 }
 

@@ -799,22 +799,54 @@ public class MarketDataFetchServiceImpl implements MarketDataFetchService {
         if (isIndexSymbol && !marketHoursService.isMarketOpen() && !forceRefresh) {
             log.info("Market is closed. Fetching OHLC for index symbols from MongoDB fallback: {}", symbols);
             Map<String, OHLCQuote> fallbackData = new HashMap<>();
-            List<com.am.common.investment.model.stockindice.StockIndicesMarketData> indexDocs = stockIndicesMarketDataService.findByIndexSymbols(symbols);
+
+            // PREFIX NORMALIZATION FIX:
+            // Callers often pass symbols prefixed with "NSE:", "NSE_INDEX:", or "BSE_INDEX:".
+            // In MongoDB (stock_indices_market_data), indices are stored strictly without exchange prefixes (e.g. "NIFTY 50").
+            // We strip prefixes before querying MongoDB, and map results back under BOTH clean and prefixed keys.
+            Set<String> cleanSymbols = new HashSet<>();
+            Map<String, List<String>> originalKeyMap = new HashMap<>();
+            for (String s : symbols) {
+                if (s == null || s.isBlank()) continue;
+                String clean = s.replaceAll("(?i)^(NSE_INDEX:|BSE_INDEX:|NSE:|BSE:)", "").trim().toUpperCase();
+                cleanSymbols.add(clean);
+                originalKeyMap.computeIfAbsent(clean, k -> new ArrayList<>()).add(s);
+            }
+
+            List<com.am.common.investment.model.stockindice.StockIndicesMarketData> indexDocs = stockIndicesMarketDataService.findByIndexSymbols(cleanSymbols);
             if (indexDocs != null) {
                 for (com.am.common.investment.model.stockindice.StockIndicesMarketData indexData : indexDocs) {
                     if (indexData != null && indexData.getIndexSymbol() != null && indexData.getMetadata() != null) {
-                        String symbol = indexData.getIndexSymbol();
+                        String cleanSymbol = indexData.getIndexSymbol().trim().toUpperCase();
                         var meta = indexData.getMetadata();
-                        fallbackData.put(symbol, OHLCQuote.builder()
-                            .lastPrice(meta.getLast())
-                            .previousClose(meta.getPreviousClose())
+                        Double last = meta.getLast();
+                        Double prevClose = meta.getPreviousClose();
+                        Double change = (last != null && prevClose != null && prevClose > 0) ? last - prevClose : null;
+                        Double changePct = (change != null && prevClose != null && prevClose > 0) ? (change / prevClose) * 100.0 : null;
+
+                        OHLCQuote quoteObj = OHLCQuote.builder()
+                            .lastPrice(last)
+                            .previousClose(prevClose)
+                            .change(change)
+                            .changePercent(changePct)
                             .ohlc(OHLCQuote.OHLC.builder()
                                 .open(meta.getOpen())
                                 .high(meta.getHigh())
                                 .low(meta.getLow())
-                                .close(meta.getLast())
+                                .close(last)
                                 .build())
-                            .build());
+                            .build();
+
+                        // Store under clean symbol name (e.g. "NIFTY 50")
+                        fallbackData.put(cleanSymbol, quoteObj);
+
+                        // Also store under any caller-requested prefixed keys (e.g. "NSE:NIFTY 50", "NSE_INDEX:NIFTY 50")
+                        List<String> originalKeys = originalKeyMap.get(cleanSymbol);
+                        if (originalKeys != null) {
+                            for (String origKey : originalKeys) {
+                                fallbackData.put(origKey, quoteObj);
+                            }
+                        }
                     }
                 }
             }
