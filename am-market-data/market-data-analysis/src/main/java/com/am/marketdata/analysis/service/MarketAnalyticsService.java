@@ -177,7 +177,8 @@ public class MarketAnalyticsService {
             if ("1D".equalsIgnoreCase(rangeKey) && (hasIncompleteCandles || hasFlatline)) {
                 log.info("getHistoricalCharts", "1D chart had incomplete or flatline candles for targetDate " + targetDate + "; attempting bounded provider fallback");
                 try {
-                    response = marketDataFetchService.processHistoricalDataRequest(request, true, true);
+                    request.setForceRefresh(true);
+                    response = marketDataFetchService.processHistoricalDataRequest(request, false, true);
                     hasNoCandles = response.getData() == null || response.getData().isEmpty()
                             || response.getData().values().stream().allMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().isEmpty());
                 } catch (Exception ex) {
@@ -197,8 +198,9 @@ public class MarketAnalyticsService {
                         .interval(com.am.marketdata.common.model.TimeFrame.fromApiValue(interval))
                         .filterType("price")
                         .indexSymbol(isIndexSymbol)
+                        .forceRefresh(true)
                         .build();
-                response = marketDataFetchService.processHistoricalDataRequest(fallbackRequest, true, true);
+                response = marketDataFetchService.processHistoricalDataRequest(fallbackRequest, false, true);
             }
 
             // Filter data points by time range for each symbol
