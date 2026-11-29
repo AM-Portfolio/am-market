@@ -526,8 +526,11 @@ public class UpstoxSymbolResolver implements SymbolResolver {
                 if (found.isPresent() && found.get().getTarget() != null) {
                     target = found.get().getTarget().trim().toUpperCase();
                     symbolAliasCache.put(cleaned, target);
+                } else {
+                    symbolAliasCache.put(cleaned, cleaned);
                 }
             } catch (Exception ignored) {
+                symbolAliasCache.put(cleaned, cleaned);
             }
         }
         return target != null ? target : cleaned;

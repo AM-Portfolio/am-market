@@ -163,10 +163,14 @@ public class MarketAnalyticsService {
             boolean hasNoCandles = response.getData() == null || response.getData().isEmpty()
                     || response.getData().values().stream().allMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().isEmpty());
 
-            // If 1D chart returned 0 candles (e.g. cold start after a mid-session pod restart/deployment),
+            boolean isSessionMature = isBeforeMarketOpen || !time.isBefore(java.time.LocalTime.of(11, 0));
+            boolean hasIncompleteCandles = hasNoCandles || (isSessionMature && response.getData() != null && response.getData().values().stream()
+                    .anyMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().size() < 25));
+
+            // If 1D chart returned 0 or sparse candles (e.g. cold start after a mid-session pod restart/deployment),
             // allow a single bounded provider fallback for targetDate so the chart self-heals immediately.
-            if ("1D".equalsIgnoreCase(rangeKey) && hasNoCandles) {
-                log.info("getHistoricalCharts", "1D chart had no cached candles for targetDate " + targetDate + "; attempting bounded provider fallback");
+            if ("1D".equalsIgnoreCase(rangeKey) && hasIncompleteCandles) {
+                log.info("getHistoricalCharts", "1D chart had incomplete candles for targetDate " + targetDate + "; attempting bounded provider fallback");
                 try {
                     response = marketDataFetchService.processHistoricalDataRequest(request, true, true);
                     hasNoCandles = response.getData() == null || response.getData().isEmpty()
