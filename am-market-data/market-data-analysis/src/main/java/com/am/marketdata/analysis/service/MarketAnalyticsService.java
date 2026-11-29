@@ -54,8 +54,12 @@ public class MarketAnalyticsService {
                 if (cachedJson != null && !cachedJson.isBlank()) {
                     com.am.marketdata.api.model.HistoricalDataResponseV1 cached = analysisRedisCache.getRedisObjectMapper().readValue(
                             cachedJson, com.am.marketdata.api.model.HistoricalDataResponseV1.class);
-                    ensureRequestedSymbolAliases(cached, symbols, canonicalSymbols);
-                    return cached;
+                    if (!isFlatlineOrInvalidCandles(cached)) {
+                        ensureRequestedSymbolAliases(cached, symbols, canonicalSymbols);
+                        return cached;
+                    } else {
+                        log.warn("getHistoricalCharts", "Cached chart data for " + chartCacheKey + " contains flatline artifact; discarding cache and re-fetching");
+                    }
                 }
             } catch (Exception e) {
                 log.warn("getHistoricalCharts", "Redis cache read failed for " + chartCacheKey + ": " + e.getMessage());
@@ -166,11 +170,12 @@ public class MarketAnalyticsService {
             boolean isSessionMature = isBeforeMarketOpen || !time.isBefore(java.time.LocalTime.of(11, 0));
             boolean hasIncompleteCandles = hasNoCandles || (isSessionMature && response.getData() != null && response.getData().values().stream()
                     .anyMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().size() < 25));
+            boolean hasFlatline = isFlatlineOrInvalidCandles(response);
 
-            // If 1D chart returned 0 or sparse candles (e.g. cold start after a mid-session pod restart/deployment),
+            // If 1D chart returned 0 or sparse candles or flatline artifact (e.g. cold start or poisoned cache/influx),
             // allow a single bounded provider fallback for targetDate so the chart self-heals immediately.
-            if ("1D".equalsIgnoreCase(rangeKey) && hasIncompleteCandles) {
-                log.info("getHistoricalCharts", "1D chart had incomplete candles for targetDate " + targetDate + "; attempting bounded provider fallback");
+            if ("1D".equalsIgnoreCase(rangeKey) && (hasIncompleteCandles || hasFlatline)) {
+                log.info("getHistoricalCharts", "1D chart had incomplete or flatline candles for targetDate " + targetDate + "; attempting bounded provider fallback");
                 try {
                     response = marketDataFetchService.processHistoricalDataRequest(request, true, true);
                     hasNoCandles = response.getData() == null || response.getData().isEmpty()
@@ -311,11 +316,12 @@ public class MarketAnalyticsService {
                 });
             }
 
-            // Cache non-empty valid result in Redis with dynamic market-aware TTL
+            // Cache non-empty valid result in Redis with dynamic market-aware TTL (skip if corrupted/flatline)
             if (analysisRedisCache != null && response != null && response.getData() != null && !response.getData().isEmpty()) {
                 boolean hasPoints = response.getData().values().stream()
                         .anyMatch(sd -> sd != null && sd.getDataPoints() != null && !sd.getDataPoints().isEmpty());
-                if (hasPoints) {
+                hasFlatline = isFlatlineOrInvalidCandles(response);
+                if (hasPoints && !hasFlatline) {
                     try {
                         long ttlSeconds = calculateChartTtlSeconds(rangeKey);
                         String json = analysisRedisCache.getRedisObjectMapper().writeValueAsString(response);
@@ -346,6 +352,35 @@ public class MarketAnalyticsService {
                 && open > 0.0 && high > 0.0 && low > 0.0 && close > 0.0
                 && low <= open && low <= close
                 && high >= open && high >= close;
+    }
+
+    private boolean isFlatlineOrInvalidCandles(com.am.marketdata.api.model.HistoricalDataResponseV1 response) {
+        if (response == null || response.getData() == null || response.getData().isEmpty()) {
+            return false;
+        }
+        for (com.am.common.investment.model.historical.HistoricalData sd : response.getData().values()) {
+            if (sd == null || sd.getDataPoints() == null || sd.getDataPoints().size() < 5) {
+                continue;
+            }
+            List<com.am.common.investment.model.historical.OHLCVTPoint> pts = sd.getDataPoints();
+            double minClose = Double.MAX_VALUE;
+            double maxClose = -Double.MAX_VALUE;
+            for (com.am.common.investment.model.historical.OHLCVTPoint p : pts) {
+                if (p != null && Double.isFinite(p.getClose())) {
+                    minClose = Math.min(minClose, p.getClose());
+                    maxClose = Math.max(maxClose, p.getClose());
+                }
+            }
+            if (minClose > 0.0 && Double.isFinite(minClose) && Double.isFinite(maxClose)) {
+                double delta = maxClose - minClose;
+                // If price > 1000 and session range is less than 1.0 point (flatline/micro-sine artifact),
+                // or for any asset delta is exactly 0.0 across 5+ candles
+                if (delta == 0.0 || (minClose > 1000.0 && delta < 1.0)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private long calculateChartTtlSeconds(String rangeKey) {
