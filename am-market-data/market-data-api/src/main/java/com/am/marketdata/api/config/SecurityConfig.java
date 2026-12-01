@@ -3,17 +3,15 @@ package com.am.marketdata.api.config;
 import com.am.marketdata.common.log.AppLogger;
 
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.web.SecurityFilterChain;
-import javax.crypto.SecretKey;
-import javax.crypto.spec.SecretKeySpec;
 import jakarta.annotation.PostConstruct;
 
 @Configuration
@@ -22,11 +20,15 @@ public class SecurityConfig {
 
     private final AppLogger log = AppLogger.getLogger();
 
-    @Value("${security.enabled:true}")
+    // The security profile uses am.security.enabled; SECURITY_ENABLED remains an explicit deployment override.
+    @Value("${SECURITY_ENABLED:${am.security.enabled:${security.enabled:false}}}")
     private boolean securityEnabled;
 
-    @Value("${jwt.secret}")
-    private String jwtSecret;
+    @Value("${OIDC_JWKS_URI:${am.security.oidc.jwk-set-uri:http://localhost:8001/realms/am-realm/protocol/openid-connect/certs}}")
+    private String jwkSetUri;
+
+    @Value("${OIDC_ISSUER_URI:${am.security.oidc.issuer-uri:http://localhost:8001/realms/am-realm}}")
+    private String issuerUri;
 
     @PostConstruct
     public void init() {
@@ -100,9 +102,9 @@ public class SecurityConfig {
     }
 
     @Bean
-    @ConditionalOnProperty(name = "security.enabled", havingValue = "true", matchIfMissing = true)
     public JwtDecoder jwtDecoder() {
-        SecretKey key = new SecretKeySpec(jwtSecret.getBytes(), "HmacSHA256");
-        return NimbusJwtDecoder.withSecretKey(key).build();
+        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
+        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(issuerUri));
+        return decoder;
     }
 }
