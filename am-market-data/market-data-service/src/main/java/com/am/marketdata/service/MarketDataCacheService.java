@@ -177,11 +177,80 @@ public class MarketDataCacheService {
     }
 
     public Double getPreviousClose(String symbol) {
-        String normalizedSymbol = normalizeSymbol(symbol);
-        if (normalizedSymbol == null) {
-            return null;
+        return resolvePreviousClose(symbol, null, null, null);
+    }
+
+    public Map<String, Double> getPreviousCloses(List<String> symbols) {
+        Map<String, LocalDate> sessionDates = new HashMap<>();
+        Map<String, Double> result = new HashMap<>();
+        List<String> pending = new ArrayList<>();
+        Set<String> normalizedSymbols = new java.util.LinkedHashSet<>();
+        for (String symbol : symbols) {
+            String normalized = normalizeSymbol(symbol);
+            if (normalized == null) {
+                continue;
+            }
+            String exchange = canonicalExchange(symbol);
+            LocalDate session = sessionDates.computeIfAbsent(exchange, key -> previousCloseSessionDate(key, symbol));
+            String hotKey = exchange + ":" + normalized;
+            SessionClose hot = hotPreviousCloses.get(hotKey);
+            Long retryAt = missingCloseRetryAt.get(hotKey);
+            if (hot != null && session.equals(hot.sessionDate())) {
+                result.put(symbol, hot.price());
+            } else if (retryAt == null || System.currentTimeMillis() >= retryAt) {
+                pending.add(symbol);
+                normalizedSymbols.add(normalized);
+            }
         }
-        String exchange = canonicalExchange(symbol);
+        List<String> normalized = new ArrayList<>(normalizedSymbols);
+        Map<String, String> redisValues = new HashMap<>();
+        Map<String, java.util.function.Supplier<Map<String, PreviousCloseDocument>>> documentBatches = new HashMap<>();
+        for (int offset = 0; offset < normalized.size(); offset += 100) {
+            List<String> chunk = normalized.subList(offset, Math.min(offset + 100, normalized.size()));
+            List<String> keys = new ArrayList<>(chunk.size() * 3);
+            for (String symbol : chunk) {
+                keys.add("market:prev-close:" + symbol);
+                keys.add("market:prev-close-date:" + symbol);
+                keys.add("market:latest-price:" + symbol);
+            }
+            try {
+                List<String> values = redisTemplate.opsForValue().multiGet(keys);
+                if (values != null && values.size() == keys.size()) {
+                    for (int i = 0; i < keys.size(); i++) {
+                        redisValues.put(keys.get(i), values.get(i));
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("getPreviousCloses", "Batch Redis lookup failed for {} symbols", chunk.size(), e);
+            }
+            if (previousCloseRepository != null) {
+                var batch = org.springframework.util.function.SingletonSupplier.of(() -> loadPreviousCloseDocuments(chunk));
+                chunk.forEach(symbol -> documentBatches.put(symbol, batch));
+            }
+        }
+        for (String symbol : pending) {
+            Double close = resolvePreviousClose(symbol, sessionDates.get(canonicalExchange(symbol)),
+                    redisValues, documentBatches.get(normalizeSymbol(symbol)));
+            if (close != null) {
+                result.put(symbol, close);
+            }
+        }
+        return result;
+    }
+
+    private Map<String, PreviousCloseDocument> loadPreviousCloseDocuments(List<String> symbols) {
+        Map<String, PreviousCloseDocument> documents = new HashMap<>();
+        try {
+            for (PreviousCloseDocument doc : previousCloseRepository.findAllById(symbols)) {
+                documents.put(doc.getSymbol(), doc);
+            }
+        } catch (Exception e) {
+            log.warn("getPreviousCloses", "Batch Mongo lookup failed for {} symbols", symbols.size(), e);
+        }
+        return documents;
+    }
+
+    private LocalDate previousCloseSessionDate(String exchange, String symbol) {
         LocalDate expectedQuoteDate = expectedQuoteSessionDate(exchange);
         // A transient calendar failure must not disable the entire enrichment
         // path. During an active NSE session, today's Kolkata date is the safe
@@ -191,15 +260,28 @@ public class MarketDataCacheService {
             expectedQuoteDate = LocalDate.now(ZoneId.of("Asia/Kolkata"));
             log.warn("getPreviousClose", "Calendar returned no session for {}; using current Kolkata date for lookup", symbol);
         }
+        return expectedQuoteDate;
+    }
+
+    private Double resolvePreviousClose(String symbol, LocalDate sessionDate, Map<String, String> redisValues,
+            java.util.function.Supplier<Map<String, PreviousCloseDocument>> documents) {
+        String normalizedSymbol = normalizeSymbol(symbol);
+        if (normalizedSymbol == null) {
+            return null;
+        }
+        String exchange = canonicalExchange(symbol);
+        LocalDate expectedQuoteDate = sessionDate == null ? previousCloseSessionDate(exchange, symbol) : sessionDate;
         String hotKey = exchange + ":" + normalizedSymbol;
         SessionClose hot = hotPreviousCloses.get(hotKey);
         if (hot != null && expectedQuoteDate.equals(hot.sessionDate())) return hot.price();
         Long retryAt = missingCloseRetryAt.get(hotKey);
         if (retryAt != null && System.currentTimeMillis() < retryAt) return null;
         try {
-            List<String> closeMetadata = redisTemplate.opsForValue().multiGet(List.of(
-                    "market:prev-close:" + normalizedSymbol,
-                    "market:prev-close-date:" + normalizedSymbol));
+            String closeKey = "market:prev-close:" + normalizedSymbol;
+            String dateKey = "market:prev-close-date:" + normalizedSymbol;
+            List<String> closeMetadata = redisValues == null
+                    ? redisTemplate.opsForValue().multiGet(List.of(closeKey, dateKey))
+                    : java.util.Arrays.asList(redisValues.get(closeKey), redisValues.get(dateKey));
             String closeValue = closeMetadata != null && !closeMetadata.isEmpty() ? closeMetadata.get(0) : null;
             String closeDateValue = closeMetadata != null && closeMetadata.size() > 1 ? closeMetadata.get(1) : null;
             if (closeValue != null && expectedQuoteDate != null && expectedQuoteDate.toString().equals(closeDateValue)) {
@@ -212,7 +294,10 @@ public class MarketDataCacheService {
             }
 
             // Fall back to the dated quote snapshot when scalar metadata is absent.
-            String snapshot = redisTemplate.opsForValue().get("market:latest-price:" + normalizedSymbol);
+            String snapshotKey = "market:latest-price:" + normalizedSymbol;
+            String snapshot = redisValues == null
+                    ? redisTemplate.opsForValue().get(snapshotKey)
+                    : redisValues.get(snapshotKey);
             if (snapshot != null) {
                 Map<?, ?> values = objectMapper.readValue(snapshot, Map.class);
                 Double previousClose = readPositiveNumber(values.get("previousClose"));
@@ -233,7 +318,9 @@ public class MarketDataCacheService {
         // 2. Fallback to MongoDB persistence
         if (previousCloseRepository != null) {
             try {
-                Optional<PreviousCloseDocument> docOpt = previousCloseRepository.findById(normalizedSymbol);
+                Optional<PreviousCloseDocument> docOpt = documents == null
+                        ? previousCloseRepository.findById(normalizedSymbol)
+                        : Optional.ofNullable(documents.get().get(normalizedSymbol));
                 if (docOpt.isPresent() && docOpt.get().getPreviousClose() != null
                         && Double.isFinite(docOpt.get().getPreviousClose())
                         && docOpt.get().getPreviousClose() > 0

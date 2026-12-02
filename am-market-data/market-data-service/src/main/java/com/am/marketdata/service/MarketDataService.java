@@ -535,6 +535,10 @@ public class MarketDataService {
         return cacheService != null ? cacheService.getPreviousClose(symbol) : null;
     }
 
+    public Map<String, Double> getPreviousCloses(List<String> symbols) {
+        return cacheService != null ? cacheService.getPreviousCloses(symbols) : Map.of();
+    }
+
     public List<Instrument> getAllSymbols(String providerName) {
         Timer.Sample timer = Timer.start(meterRegistry);
         try {

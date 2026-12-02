@@ -2,6 +2,7 @@ package com.am.marketdata.analysis.service;
 
 import com.am.common.investment.model.historical.HistoricalData;
 import com.am.common.investment.model.historical.OHLCVTPoint;
+import com.am.marketdata.common.model.OHLCQuote;
 import com.am.marketdata.common.model.TimeFrame;
 import com.am.marketdata.redis.cache.AnalysisRedisCache;
 import com.am.marketdata.service.MarketDataService;
@@ -127,5 +128,27 @@ class AnalysisServiceHeatmapTest {
                 .low(close)
                 .close(close)
                 .build();
+    }
+
+    @Test
+    void batchesOnlyFallbackCandidatesAndPreservesQualifiedKeys() {
+        MarketDataService marketData = mock(MarketDataService.class);
+        AnalysisRedisCache cache = mock(AnalysisRedisCache.class);
+        AnalysisService analysis = new AnalysisService(marketData, cache);
+        List<String> symbols = List.of("NSE:TCS", "INFY", "SBIN");
+        when(cache.getIndexHeatmap("NIFTY TEST", "1D")).thenReturn(null);
+        when(marketData.getIndexConstituents("NIFTY TEST")).thenReturn(symbols);
+        when(marketData.getOHLC(symbols, TimeFrame.DAY, false, null)).thenReturn(Map.of(
+                "TCS", OHLCQuote.builder().lastPrice(110).previousClose(110).build(),
+                "INFY", OHLCQuote.builder().lastPrice(105).previousClose(100).build(),
+                "SBIN", OHLCQuote.builder().lastPrice(90).previousClose(0).build()));
+        when(marketData.getPreviousCloses(List.of("NSE:TCS", "SBIN")))
+                .thenReturn(Map.of("SBIN", 100.0));
+        when(marketData.getPreviousCloses(List.of("TCS"))).thenReturn(Map.of("TCS", 100.0));
+
+        assertEquals(Map.of("NSE:TCS", 10.0, "INFY", 5.0, "SBIN", -10.0),
+                analysis.getHeatmap("NIFTY TEST", "1D"));
+        verify(marketData).getPreviousCloses(List.of("NSE:TCS", "SBIN"));
+        verify(marketData).getPreviousCloses(List.of("TCS"));
     }
 }
