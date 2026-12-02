@@ -40,6 +40,9 @@ public class RedisConfig {
     @Value("${spring.data.redis.host}")
     private String redisHost;
 
+    @Value("${spring.data.redis.username:}")
+    private String redisUsername;
+
     @Value("${spring.data.redis.password}")
     private String redisPassword;
 
@@ -71,6 +74,11 @@ public class RedisConfig {
 
         redisConfig.setHostName(redisHost);
         redisConfig.setPort(redisPort);
+
+        if (redisUsername != null && !redisUsername.isBlank()) {
+            log.info("redisConnectionFactory", "Setting Redis username for authentication");
+            redisConfig.setUsername(redisUsername.trim());
+        }
 
         if (redisPassword != null && !redisPassword.isEmpty()) {
             log.info("redisConnectionFactory", "Setting Redis password for authentication");
