@@ -5,6 +5,7 @@ import com.am.marketdata.common.log.AppLogger;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
@@ -40,7 +41,7 @@ public class SecurityConfig {
         if (securityEnabled) {
             log.info(methodName, "Mode: PRODUCTION (Security ENABLED)");
             log.info(methodName, "✓ JWT Validation is ACTIVE");
-            log.info(methodName, "✓ Protected endpoints: /api/v1/**");
+            log.info(methodName, "✓ Protected endpoints: /v1/watchlists and its subroutes");
         } else {
             log.info(methodName, "Mode: DEVELOPMENT (Security DISABLED)");
             log.warn(methodName, "⚠️  WARNING: All endpoints are PUBLIC");
@@ -49,24 +50,30 @@ public class SecurityConfig {
     }
 
     @Bean
+    @Order(1)
+    public SecurityFilterChain watchlistFilterChain(HttpSecurity http) throws Exception {
+        configureStatelessSecurity(http);
+        http.securityMatcher("/v1/watchlists", "/v1/watchlists/**");
+
+        if (securityEnabled) {
+            http.authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
+                    .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt -> jwt
+                            .decoder(jwtDecoder())
+                            .jwtAuthenticationConverter(new com.am.marketdata.api.security.CustomJwtConverter())));
+        } else {
+            http.authorizeHttpRequests(auth -> auth.anyRequest().permitAll());
+        }
+
+        return http.build();
+    }
+
+    @Bean
     public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
         String methodName = "filterChain";
         log.info(methodName, "Configuring Security Filter Chain...");
-
-        http
-                .cors(cors -> cors.configure(http))
-                .csrf(csrf -> {
-                    csrf.disable();
-                    log.debug("filterChain", "CSRF protection disabled (stateless API)");
-                })
-                .sessionManagement(session -> {
-                    session.sessionCreationPolicy(SessionCreationPolicy.STATELESS);
-                    log.debug("filterChain", "Session management: STATELESS");
-                });
+        configureStatelessSecurity(http);
 
         if (securityEnabled) {
-            log.info(methodName, "Applying PRODUCTION security configuration (JWT enabled)");
-
             http.authorizeHttpRequests(auth -> {
                 auth
                         .requestMatchers(
@@ -77,16 +84,10 @@ public class SecurityConfig {
                                 "/v3/api-docs/**",
                                 "/v3/api-docs.yaml",
                                 "/ws/**",
-                                "/v1/market-data/auth/**")
+                                "/v1/**")
                         .permitAll()
-                        .requestMatchers("/v1/**").authenticated()
                         .anyRequest().denyAll();
-            })
-                    .oauth2ResourceServer(oauth2 -> {
-                        oauth2.jwt(jwt -> jwt
-                                .decoder(jwtDecoder())
-                                .jwtAuthenticationConverter(new com.am.marketdata.api.security.CustomJwtConverter()));
-                    });
+            });
 
         } else {
             log.warn(methodName, "Applying DEVELOPMENT security configuration (ALL ENDPOINTS PUBLIC)");
@@ -95,10 +96,15 @@ public class SecurityConfig {
             });
         }
 
-        http.httpBasic(basic -> basic.disable())
-                .formLogin(form -> form.disable());
-
         return http.build();
+    }
+
+    private void configureStatelessSecurity(HttpSecurity http) throws Exception {
+        http.cors(cors -> cors.configure(http))
+                .csrf(csrf -> csrf.disable())
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .httpBasic(basic -> basic.disable())
+                .formLogin(form -> form.disable());
     }
 
     @Bean

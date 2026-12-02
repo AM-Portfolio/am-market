@@ -23,6 +23,9 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.ResponseStatus;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.support.AnnotationConfigWebApplicationContext;
 import org.springframework.web.servlet.config.annotation.EnableWebMvc;
@@ -37,6 +40,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -150,6 +154,29 @@ class SecurityConfigTest {
                 .andExpect(content().string("portfolio-user-123"));
 
         assertThat(probe.invocations.get()).isEqualTo(1);
+
+        mockMvc.perform(get("/v1/watchlists/check/TCS"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(post("/v1/watchlists/wl-1/items"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/v1/watchlists/check/TCS")
+                        .header("Authorization", "Bearer " + validJwt))
+                .andExpect(status().isOk())
+                .andExpect(content().string("portfolio-user-123"));
+        mockMvc.perform(post("/v1/watchlists/wl-1/items")
+                        .header("Authorization", "Bearer " + validJwt))
+                .andExpect(status().isCreated())
+                .andExpect(content().string("portfolio-user-123"));
+
+        mockMvc.perform(get("/v1/market-calendar/status").param("exchange", "NSE"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/v1/analysis/historical-charts").param("symbols", "TCS").param("range", "1D"))
+                .andExpect(status().isOk());
+        mockMvc.perform(post("/v1/market-data/ohlc"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/v1/market-calendar/status")
+                        .header("Authorization", "Bearer " + invalidSigJwt))
+                .andExpect(status().isOk());
     }
 
     @Test
@@ -210,6 +237,25 @@ class SecurityConfigTest {
         String watchlists(Principal principal) {
             invocations.incrementAndGet();
             return principal == null ? "anonymous" : principal.getName();
+        }
+
+        @GetMapping("/v1/watchlists/check/{symbol}")
+        String checkWatchlist(Principal principal) {
+            return principal.getName();
+        }
+
+        @PostMapping("/v1/watchlists/{watchlistId}/items")
+        @ResponseStatus(HttpStatus.CREATED)
+        String addWatchlistItem(Principal principal) {
+            return principal.getName();
+        }
+
+        @GetMapping({"/v1/market-calendar/status", "/v1/analysis/historical-charts"})
+        void readMarketData() {
+        }
+
+        @PostMapping("/v1/market-data/ohlc")
+        void readOhlc() {
         }
     }
 }
