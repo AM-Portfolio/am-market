@@ -33,6 +33,7 @@ import java.time.ZonedDateTime;
 import java.util.Optional;
 
 import java.util.Set;
+import java.util.HashSet;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -82,6 +83,12 @@ public class MarketDataCacheService {
     @Autowired(required = false)
     @org.springframework.beans.factory.annotation.Qualifier("upstoxMarketDataProvider")
     private MarketDataProvider upstoxMarketDataProvider;
+
+    @Autowired(required = false)
+    private com.am.common.investment.service.StockIndicesMarketDataService stockIndicesMarketDataService;
+
+    @Autowired(required = false)
+    private IndexSymbolRegistry indexSymbolRegistry;
 
     /**
      * Dedicated executor for on-demand provider baseline lookups.
@@ -170,11 +177,80 @@ public class MarketDataCacheService {
     }
 
     public Double getPreviousClose(String symbol) {
-        String normalizedSymbol = normalizeSymbol(symbol);
-        if (normalizedSymbol == null) {
-            return null;
+        return resolvePreviousClose(symbol, null, null, null);
+    }
+
+    public Map<String, Double> getPreviousCloses(List<String> symbols) {
+        Map<String, LocalDate> sessionDates = new HashMap<>();
+        Map<String, Double> result = new HashMap<>();
+        List<String> pending = new ArrayList<>();
+        Set<String> normalizedSymbols = new java.util.LinkedHashSet<>();
+        for (String symbol : symbols) {
+            String normalized = normalizeSymbol(symbol);
+            if (normalized == null) {
+                continue;
+            }
+            String exchange = canonicalExchange(symbol);
+            LocalDate session = sessionDates.computeIfAbsent(exchange, key -> previousCloseSessionDate(key, symbol));
+            String hotKey = exchange + ":" + normalized;
+            SessionClose hot = hotPreviousCloses.get(hotKey);
+            Long retryAt = missingCloseRetryAt.get(hotKey);
+            if (hot != null && session.equals(hot.sessionDate())) {
+                result.put(symbol, hot.price());
+            } else if (retryAt == null || System.currentTimeMillis() >= retryAt) {
+                pending.add(symbol);
+                normalizedSymbols.add(normalized);
+            }
         }
-        String exchange = canonicalExchange(symbol);
+        List<String> normalized = new ArrayList<>(normalizedSymbols);
+        Map<String, String> redisValues = new HashMap<>();
+        Map<String, java.util.function.Supplier<Map<String, PreviousCloseDocument>>> documentBatches = new HashMap<>();
+        for (int offset = 0; offset < normalized.size(); offset += 100) {
+            List<String> chunk = normalized.subList(offset, Math.min(offset + 100, normalized.size()));
+            List<String> keys = new ArrayList<>(chunk.size() * 3);
+            for (String symbol : chunk) {
+                keys.add("market:prev-close:" + symbol);
+                keys.add("market:prev-close-date:" + symbol);
+                keys.add("market:latest-price:" + symbol);
+            }
+            try {
+                List<String> values = redisTemplate.opsForValue().multiGet(keys);
+                if (values != null && values.size() == keys.size()) {
+                    for (int i = 0; i < keys.size(); i++) {
+                        redisValues.put(keys.get(i), values.get(i));
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("getPreviousCloses", "Batch Redis lookup failed for {} symbols", chunk.size(), e);
+            }
+            if (previousCloseRepository != null) {
+                var batch = org.springframework.util.function.SingletonSupplier.of(() -> loadPreviousCloseDocuments(chunk));
+                chunk.forEach(symbol -> documentBatches.put(symbol, batch));
+            }
+        }
+        for (String symbol : pending) {
+            Double close = resolvePreviousClose(symbol, sessionDates.get(canonicalExchange(symbol)),
+                    redisValues, documentBatches.get(normalizeSymbol(symbol)));
+            if (close != null) {
+                result.put(symbol, close);
+            }
+        }
+        return result;
+    }
+
+    private Map<String, PreviousCloseDocument> loadPreviousCloseDocuments(List<String> symbols) {
+        Map<String, PreviousCloseDocument> documents = new HashMap<>();
+        try {
+            for (PreviousCloseDocument doc : previousCloseRepository.findAllById(symbols)) {
+                documents.put(doc.getSymbol(), doc);
+            }
+        } catch (Exception e) {
+            log.warn("getPreviousCloses", "Batch Mongo lookup failed for {} symbols", symbols.size(), e);
+        }
+        return documents;
+    }
+
+    private LocalDate previousCloseSessionDate(String exchange, String symbol) {
         LocalDate expectedQuoteDate = expectedQuoteSessionDate(exchange);
         // A transient calendar failure must not disable the entire enrichment
         // path. During an active NSE session, today's Kolkata date is the safe
@@ -184,15 +260,28 @@ public class MarketDataCacheService {
             expectedQuoteDate = LocalDate.now(ZoneId.of("Asia/Kolkata"));
             log.warn("getPreviousClose", "Calendar returned no session for {}; using current Kolkata date for lookup", symbol);
         }
+        return expectedQuoteDate;
+    }
+
+    private Double resolvePreviousClose(String symbol, LocalDate sessionDate, Map<String, String> redisValues,
+            java.util.function.Supplier<Map<String, PreviousCloseDocument>> documents) {
+        String normalizedSymbol = normalizeSymbol(symbol);
+        if (normalizedSymbol == null) {
+            return null;
+        }
+        String exchange = canonicalExchange(symbol);
+        LocalDate expectedQuoteDate = sessionDate == null ? previousCloseSessionDate(exchange, symbol) : sessionDate;
         String hotKey = exchange + ":" + normalizedSymbol;
         SessionClose hot = hotPreviousCloses.get(hotKey);
         if (hot != null && expectedQuoteDate.equals(hot.sessionDate())) return hot.price();
         Long retryAt = missingCloseRetryAt.get(hotKey);
         if (retryAt != null && System.currentTimeMillis() < retryAt) return null;
         try {
-            List<String> closeMetadata = redisTemplate.opsForValue().multiGet(List.of(
-                    "market:prev-close:" + normalizedSymbol,
-                    "market:prev-close-date:" + normalizedSymbol));
+            String closeKey = "market:prev-close:" + normalizedSymbol;
+            String dateKey = "market:prev-close-date:" + normalizedSymbol;
+            List<String> closeMetadata = redisValues == null
+                    ? redisTemplate.opsForValue().multiGet(List.of(closeKey, dateKey))
+                    : java.util.Arrays.asList(redisValues.get(closeKey), redisValues.get(dateKey));
             String closeValue = closeMetadata != null && !closeMetadata.isEmpty() ? closeMetadata.get(0) : null;
             String closeDateValue = closeMetadata != null && closeMetadata.size() > 1 ? closeMetadata.get(1) : null;
             if (closeValue != null && expectedQuoteDate != null && expectedQuoteDate.toString().equals(closeDateValue)) {
@@ -205,7 +294,10 @@ public class MarketDataCacheService {
             }
 
             // Fall back to the dated quote snapshot when scalar metadata is absent.
-            String snapshot = redisTemplate.opsForValue().get("market:latest-price:" + normalizedSymbol);
+            String snapshotKey = "market:latest-price:" + normalizedSymbol;
+            String snapshot = redisValues == null
+                    ? redisTemplate.opsForValue().get(snapshotKey)
+                    : redisValues.get(snapshotKey);
             if (snapshot != null) {
                 Map<?, ?> values = objectMapper.readValue(snapshot, Map.class);
                 Double previousClose = readPositiveNumber(values.get("previousClose"));
@@ -226,7 +318,9 @@ public class MarketDataCacheService {
         // 2. Fallback to MongoDB persistence
         if (previousCloseRepository != null) {
             try {
-                Optional<PreviousCloseDocument> docOpt = previousCloseRepository.findById(normalizedSymbol);
+                Optional<PreviousCloseDocument> docOpt = documents == null
+                        ? previousCloseRepository.findById(normalizedSymbol)
+                        : Optional.ofNullable(documents.get().get(normalizedSymbol));
                 if (docOpt.isPresent() && docOpt.get().getPreviousClose() != null
                         && Double.isFinite(docOpt.get().getPreviousClose())
                         && docOpt.get().getPreviousClose() > 0
@@ -254,6 +348,34 @@ public class MarketDataCacheService {
                 }
             } catch (Exception mongoEx) {
                 log.warn("getPreviousClose", "Failed to get previous close from MongoDB for symbol: " + symbol, mongoEx);
+            }
+        }
+
+        // 2b. Fallback to MongoDB Index collection (stock_indices_market_data) for index symbols.
+        // Solves the index previousClose=0.0 defect where previousCloseRepository (stocks only) has no index documents.
+        if (stockIndicesMarketDataService != null) {
+            try {
+                String indexSym = normalizedSymbol;
+                if (indexSymbolRegistry != null) {
+                    indexSym = indexSymbolRegistry.normalizeSymbol(normalizedSymbol);
+                }
+                List<com.am.common.investment.model.stockindice.StockIndicesMarketData> indexDocs =
+                        stockIndicesMarketDataService.findByIndexSymbols(java.util.Collections.singleton(indexSym));
+                if (indexDocs != null && !indexDocs.isEmpty()) {
+                    for (com.am.common.investment.model.stockindice.StockIndicesMarketData doc : indexDocs) {
+                        if (doc != null && doc.getMetadata() != null && doc.getMetadata().getPreviousClose() != null) {
+                            double close = doc.getMetadata().getPreviousClose();
+                            if (Double.isFinite(close) && close > 0) {
+                                hotPreviousCloses.put(hotKey, new SessionClose(expectedQuoteDate, close));
+                                missingCloseRetryAt.remove(hotKey);
+                                log.info("getPreviousClose", "Using MongoDB stock_indices_market_data previousClose for {}: {}", symbol, close);
+                                return close;
+                            }
+                        }
+                    }
+                }
+            } catch (Exception indexEx) {
+                log.warn("getPreviousClose", "Failed to get index previous close from MongoDB for symbol: " + symbol, indexEx);
             }
         }
 
@@ -448,20 +570,48 @@ public class MarketDataCacheService {
                 return false;
             }
         }
+        if (quoteTimestamp == null) {
+            long updatedAt = readLong(latestData.get("updatedAt"));
+            if (updatedAt > 0) {
+                quoteTimestamp = Instant.ofEpochMilli(updatedAt);
+            }
+        }
 
         // Freshness Gate (Rule 3 & Rule 7): Even after market hours, a snapshot is only valid
         // if it belongs to the expected session date (e.g. today's close or the last trading day's close).
         // It must NEVER accept a ghost key from 2+ sessions ago as a valid quote.
         if (expectedDate != null) {
+            java.time.ZonedDateTime istTime = quoteTimestamp != null
+                    ? quoteTimestamp.atZone(ZoneId.of("Asia/Kolkata"))
+                    : null;
+
+            boolean dateMatches = false;
             if (quoteDate != null) {
-                if (!expectedDate.equals(quoteDate)) {
-                    return false;
+                dateMatches = expectedDate.equals(quoteDate);
+                // On weekends (Saturday/Sunday), expectedQuoteSessionDate is Friday.
+                // An EOD or batch sync running over the weekend may stamp Saturday/Sunday date.
+                // Allow weekend-dated snapshots if within 3 days of Friday's session.
+                if (!dateMatches && istTime != null) {
+                    java.time.DayOfWeek dow = istTime.getDayOfWeek();
+                    if (dow == java.time.DayOfWeek.SATURDAY || dow == java.time.DayOfWeek.SUNDAY) {
+                        dateMatches = !istTime.toLocalDate().isBefore(expectedDate)
+                                && java.time.temporal.ChronoUnit.DAYS.between(expectedDate, istTime.toLocalDate()) <= 3;
+                    }
                 }
-            } else if (quoteTimestamp != null) {
-                LocalDate tsDate = quoteTimestamp.atZone(ZoneId.of("Asia/Kolkata")).toLocalDate();
-                if (!expectedDate.equals(tsDate)) {
-                    return false;
+            } else if (istTime != null) {
+                LocalDate tsDate = istTime.toLocalDate();
+                dateMatches = expectedDate.equals(tsDate);
+                if (!dateMatches) {
+                    java.time.DayOfWeek dow = istTime.getDayOfWeek();
+                    if (dow == java.time.DayOfWeek.SATURDAY || dow == java.time.DayOfWeek.SUNDAY) {
+                        dateMatches = !tsDate.isBefore(expectedDate)
+                                && java.time.temporal.ChronoUnit.DAYS.between(expectedDate, tsDate) <= 3;
+                    }
                 }
+            }
+
+            if (!dateMatches) {
+                return false;
             }
         }
 
@@ -571,7 +721,14 @@ public class MarketDataCacheService {
     private void doCacheOHLCDataInternal(Map<String, OHLCQuote> ohlcData, TimeFrame timeFrame) {
         try {
             String interval = timeFrame != null ? timeFrame.getApiValue() : "1D";
-            String today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE);
+            // Cache OHLC under the exchange session date, not calendar/UTC date.
+            // On weekends and NSE holidays this resolves to the last valid session,
+            // so read and write paths address the same Redis key and do not fall
+            // through to the provider on every request.
+            LocalDate resolvedSessionDate = expectedQuoteSessionDate("NSE");
+            String today = (resolvedSessionDate != null ? resolvedSessionDate
+                    : LocalDate.now(ZoneId.of("Asia/Kolkata")))
+                    .format(DateTimeFormatter.ISO_LOCAL_DATE);
 
             log.info("[INTERVAL_TRACE]", String.format(
                     "MarketDataCacheService.cacheOHLCData: Caching %d symbols with timeFrame: %s (enum: %s, apiValue: %s) for date: %s",
@@ -970,97 +1127,119 @@ public class MarketDataCacheService {
                                 continue;
                             }
 
-                            // The latest-price record is written from the same quote
-                            // snapshot and is newer than the legacy scalar prev-close key.
-                            if (prevClose > 0 && Double.isFinite(prevClose)) {
-                                quote.setPreviousClose(prevClose);
-                            }
-                            Object change = latestData.get("change");
-                            if (change instanceof Number number && Double.isFinite(number.doubleValue())) {
-                                quote.setChange(number.doubleValue());
-                            }
-                            Object changePercent = latestData.get("changePercent");
-                            if (changePercent instanceof Number number && Double.isFinite(number.doubleValue())) {
-                                quote.setChangePercent(number.doubleValue());
-                            }
-                            Object volume = latestData.get("volume");
-                            if (volume instanceof Number number && number.longValue() >= 0) {
-                                quote.setVolume(number.longValue());
-                            }
-                            Object oi = latestData.get("oi");
-                            if (oi instanceof Number number && number.longValue() >= 0) {
-                                quote.setOi(number.longValue());
-                            }
-                            Object oiDayHigh = latestData.get("oiDayHigh");
-                            if (oiDayHigh instanceof Number number && number.longValue() >= 0) {
-                                quote.setOiDayHigh(number.longValue());
-                            }
-                            Object oiDayLow = latestData.get("oiDayLow");
-                            if (oiDayLow instanceof Number number && number.longValue() >= 0) {
-                                quote.setOiDayLow(number.longValue());
-                            }
-                            Object averagePrice = latestData.get("averagePrice");
-                            if (averagePrice instanceof Number number && Double.isFinite(number.doubleValue())) {
-                                quote.setAveragePrice(number.doubleValue());
-                            }
-                            Object totalBuyQuantity = latestData.get("totalBuyQuantity");
-                            if (totalBuyQuantity instanceof Number number && Double.isFinite(number.doubleValue())) {
-                                quote.setTotalBuyQuantity(number.doubleValue());
-                            }
-                            Object totalSellQuantity = latestData.get("totalSellQuantity");
-                            if (totalSellQuantity instanceof Number number && Double.isFinite(number.doubleValue())) {
-                                quote.setTotalSellQuantity(number.doubleValue());
-                            }
-                            Object lowerCircuitLimit = latestData.get("lowerCircuitLimit");
-                            if (lowerCircuitLimit instanceof Number number && Double.isFinite(number.doubleValue())) {
-                                quote.setLowerCircuitLimit(number.doubleValue());
-                            }
-                            Object upperCircuitLimit = latestData.get("upperCircuitLimit");
-                            if (upperCircuitLimit instanceof Number number && Double.isFinite(number.doubleValue())) {
-                                quote.setUpperCircuitLimit(number.doubleValue());
-                            }
-                            Object depth = latestData.get("marketDepth");
+                            // Meaningful Comment: Relative Timestamp & Freshness Precedence (Section 28.1 & 30.2).
+                            // If the incoming quote already has an authoritative timestamp from Upstox REST API
+                            // and Redis contains an older or equal snapshot, do NOT overwrite fresh broker prices!
+                            // Only overlay live tick data if Redis snapshot is strictly newer (e.g. live WebSocket tick vs 5m candle bar).
+                            Instant incomingTimestamp = quote.getQuoteTimestamp();
                             Instant quoteInstant = null;
                             Object quoteTimestamp = latestData.get("quoteTimestamp");
                             if (quoteTimestamp instanceof String timestamp && !timestamp.isBlank()) {
                                 try { quoteInstant = Instant.parse(timestamp); } catch (RuntimeException ignored) { }
                             }
-                            if (depth instanceof Map<?, ?>) {
-                                quote.setMarketDepth(objectMapper.convertValue(depth,
-                                        com.am.marketdata.common.model.QuoteDepth.class));
-                            }
-                            if (quoteInstant != null) {
-                                quote.setQuoteTimestamp(quoteInstant);
-                            }
-                            if (quoteDate != null) {
-                                quote.setQuoteTradeDate(quoteDate);
-                            }
-                            if (quote.getMarketDepth() != null && !isFreshMarketDepth(quote, entries.get(i).getKey())) {
-                                quote.setMarketDepth(null);
-                            }
-                            if (latestPrice > 0) {
-                                // FRESHNESS FIX (Rule 4): Same-session live tick / snapshot ALWAYS takes
-                                // precedence over any cached intraday bar. Both during market hours and after hours,
-                                // the session's verified latest snapshot is the authoritative lastPrice.
-                                quote.setLastPrice(latestPrice);
-                                if (quote.getOhlc() != null) {
-                                    quote.getOhlc().setClose(latestPrice);
+
+                            boolean brokerQuoteIsNewer = incomingTimestamp != null && quoteInstant != null
+                                    && !quoteInstant.isAfter(incomingTimestamp);
+
+                            // Previous close baseline recovery (June fix):
+                            // Even if broker quote is newer, if it lacks previousClose (<= 0.0), restore baseline from Redis snapshot.
+                            if (prevClose > 0 && Double.isFinite(prevClose)) {
+                                if (quote.getPreviousClose() <= 0.0 || !brokerQuoteIsNewer) {
+                                    quote.setPreviousClose(prevClose);
                                 }
                             }
-                            // Populate OHLC from latest-price Redis JSON if missing or zeroes
-                            double openVal = ((Number) latestData.getOrDefault("open", 0.0)).doubleValue();
-                            double highVal = ((Number) latestData.getOrDefault("high", 0.0)).doubleValue();
-                            double lowVal = ((Number) latestData.getOrDefault("low", 0.0)).doubleValue();
-                            double closeVal = latestPrice > 0 ? latestPrice : ((Number) latestData.getOrDefault("close", 0.0)).doubleValue();
-                            if (openVal > 0 || highVal > 0 || lowVal > 0 || closeVal > 0) {
-                                if (quote.getOhlc() == null || quote.getOhlc().getClose() == 0.0) {
-                                    OHLCQuote.OHLC ohlcObj = quote.getOhlc() != null ? quote.getOhlc() : new OHLCQuote.OHLC();
-                                    if (openVal > 0) ohlcObj.setOpen(openVal);
-                                    if (highVal > 0) ohlcObj.setHigh(highVal);
-                                    if (lowVal > 0) ohlcObj.setLow(lowVal);
-                                    if (closeVal > 0) ohlcObj.setClose(closeVal);
-                                    quote.setOhlc(ohlcObj);
+
+                            if (!brokerQuoteIsNewer) {
+                                Object change = latestData.get("change");
+                                if (change instanceof Number number && Double.isFinite(number.doubleValue())) {
+                                    quote.setChange(number.doubleValue());
                                 }
+                                Object changePercent = latestData.get("changePercent");
+                                if (changePercent instanceof Number number && Double.isFinite(number.doubleValue())) {
+                                    quote.setChangePercent(number.doubleValue());
+                                }
+                                Object volume = latestData.get("volume");
+                                if (volume instanceof Number number && number.longValue() >= 0) {
+                                    quote.setVolume(number.longValue());
+                                }
+                                Object oi = latestData.get("oi");
+                                if (oi instanceof Number number && number.longValue() >= 0) {
+                                    quote.setOi(number.longValue());
+                                }
+                                Object oiDayHigh = latestData.get("oiDayHigh");
+                                if (oiDayHigh instanceof Number number && number.longValue() >= 0) {
+                                    quote.setOiDayHigh(number.longValue());
+                                }
+                                Object oiDayLow = latestData.get("oiDayLow");
+                                if (oiDayLow instanceof Number number && number.longValue() >= 0) {
+                                    quote.setOiDayLow(number.longValue());
+                                }
+                                Object averagePrice = latestData.get("averagePrice");
+                                if (averagePrice instanceof Number number && Double.isFinite(number.doubleValue())) {
+                                    quote.setAveragePrice(number.doubleValue());
+                                }
+                                Object totalBuyQuantity = latestData.get("totalBuyQuantity");
+                                if (totalBuyQuantity instanceof Number number && Double.isFinite(number.doubleValue())) {
+                                    quote.setTotalBuyQuantity(number.doubleValue());
+                                }
+                                Object totalSellQuantity = latestData.get("totalSellQuantity");
+                                if (totalSellQuantity instanceof Number number && Double.isFinite(number.doubleValue())) {
+                                    quote.setTotalSellQuantity(number.doubleValue());
+                                }
+                                Object lowerCircuitLimit = latestData.get("lowerCircuitLimit");
+                                if (lowerCircuitLimit instanceof Number number && Double.isFinite(number.doubleValue())) {
+                                    quote.setLowerCircuitLimit(number.doubleValue());
+                                }
+                                Object upperCircuitLimit = latestData.get("upperCircuitLimit");
+                                if (upperCircuitLimit instanceof Number number && Double.isFinite(number.doubleValue())) {
+                                    quote.setUpperCircuitLimit(number.doubleValue());
+                                }
+                                Object depth = latestData.get("marketDepth");
+                                if (depth instanceof Map<?, ?>) {
+                                    quote.setMarketDepth(objectMapper.convertValue(depth,
+                                            com.am.marketdata.common.model.QuoteDepth.class));
+                                }
+                                if (quoteInstant != null) {
+                                    quote.setQuoteTimestamp(quoteInstant);
+                                }
+                                if (quoteDate != null) {
+                                    quote.setQuoteTradeDate(quoteDate);
+                                }
+                                if (quote.getMarketDepth() != null && !isFreshMarketDepth(quote, entries.get(i).getKey())) {
+                                    quote.setMarketDepth(null);
+                                }
+                                if (latestPrice > 0) {
+                                    // FRESHNESS FIX (Rule 4): Same-session live tick / snapshot ALWAYS takes
+                                    // precedence over any cached intraday bar. Both during market hours and after hours,
+                                    // the session's verified latest snapshot is the authoritative lastPrice.
+                                    quote.setLastPrice(latestPrice);
+                                    if (quote.getOhlc() != null) {
+                                        quote.getOhlc().setClose(latestPrice);
+                                    }
+                                }
+                                // Populate OHLC from latest-price Redis JSON if missing or zeroes
+                                double openVal = ((Number) latestData.getOrDefault("open", 0.0)).doubleValue();
+                                double highVal = ((Number) latestData.getOrDefault("high", 0.0)).doubleValue();
+                                double lowVal = ((Number) latestData.getOrDefault("low", 0.0)).doubleValue();
+                                double closeVal = latestPrice > 0 ? latestPrice : ((Number) latestData.getOrDefault("close", 0.0)).doubleValue();
+                                if (openVal > 0 || highVal > 0 || lowVal > 0 || closeVal > 0) {
+                                    if (quote.getOhlc() == null || quote.getOhlc().getClose() == 0.0) {
+                                        OHLCQuote.OHLC ohlcObj = quote.getOhlc() != null ? quote.getOhlc() : new OHLCQuote.OHLC();
+                                        if (openVal > 0) ohlcObj.setOpen(openVal);
+                                        if (highVal > 0) ohlcObj.setHigh(highVal);
+                                        if (lowVal > 0) ohlcObj.setLow(lowVal);
+                                        if (closeVal > 0) ohlcObj.setClose(closeVal);
+                                        quote.setOhlc(ohlcObj);
+                                    }
+                                }
+                            }
+
+                            // Meaningful Comment: Populate change and changePercent whenever baseline previousClose is available (Section 30.7)
+                            if (quote.getPreviousClose() > 0.0 && quote.getLastPrice() > 0.0
+                                    && (quote.getChange() == null || quote.getChange() == 0.0)) {
+                                double chg = quote.getLastPrice() - quote.getPreviousClose();
+                                quote.setChange(chg);
+                                quote.setChangePercent((chg / quote.getPreviousClose()) * 100.0);
                             }
                         } catch (Exception parseEx) {
                             log.warn("overlayLatestPrices", "Failed to parse Redis latest-price JSON for symbol {}: {}",
@@ -1082,7 +1261,14 @@ public class MarketDataCacheService {
                     if (date != null && date.equals(expectedDate.toString())) {
                         try {
                             double parsed = Double.parseDouble(close);
-                            if (Double.isFinite(parsed) && parsed > 0.0) quote.setPreviousClose(parsed);
+                            if (Double.isFinite(parsed) && parsed > 0.0) {
+                                quote.setPreviousClose(parsed);
+                                if (quote.getLastPrice() > 0.0 && (quote.getChange() == null || quote.getChange() == 0.0)) {
+                                    double chg = quote.getLastPrice() - parsed;
+                                    quote.setChange(chg);
+                                    quote.setChangePercent((chg / parsed) * 100.0);
+                                }
+                            }
                         } catch (RuntimeException ignored) {
                             // Invalid cache metadata falls through to the existing Mongo fallback.
                         }
@@ -1123,9 +1309,15 @@ public class MarketDataCacheService {
                                 String exchange = rawSymbol.contains(":") ? rawSymbol.substring(0, rawSymbol.indexOf(':'))
                                         : (rawSymbol.contains("|") ? rawSymbol.substring(0, rawSymbol.indexOf('|')) : "NSE");
                                 LocalDate expectedDate = expectedQuoteSessionDate(exchange);
-                                if (document != null && expectedDate != null
-                                        && expectedDate.toString().equals(document.getTradeDate())) {
+                                boolean isSessionMatch = document != null && document.getPreviousClose() != null && document.getPreviousClose() > 0
+                                        && expectedDate != null && expectedDate.toString().equals(document.getTradeDate());
+                                if (isSessionMatch) {
                                     quote.setPreviousClose(document.getPreviousClose());
+                                    if (quote.getLastPrice() > 0.0 && (quote.getChange() == null || quote.getChange() == 0.0)) {
+                                        double chg = quote.getLastPrice() - document.getPreviousClose();
+                                        quote.setChange(chg);
+                                        quote.setChangePercent((chg / document.getPreviousClose()) * 100.0);
+                                    }
                                     verifiedRedisBaseline.put("market:prev-close:" + norm,
                                             String.valueOf(document.getPreviousClose()));
                                     verifiedRedisBaseline.put("market:prev-close-date:" + norm,
@@ -1148,6 +1340,57 @@ public class MarketDataCacheService {
                     }
                 } catch (Exception mongoEx) {
                     log.warn("overlayLatestPrices", "Failed to fetch previousClose from MongoDB fallback: " + mongoEx.getMessage());
+                }
+            }
+
+            // Meaningful Comment: Index symbol previousClose resolution (Section 30.5).
+            // Indices (e.g. NIFTY 50, NIFTY BANK) are stored in collection stock_indices_market_data,
+            // NOT previousCloseRepository. Check stockIndicesMarketDataService for any index quotes still lacking previousClose.
+            if (stockIndicesMarketDataService != null) {
+                Set<String> missingIndexSymbols = new HashSet<>();
+                for (Map.Entry<String, OHLCQuote> entry : result.entrySet()) {
+                    if (entry.getValue() != null && entry.getValue().getPreviousClose() == 0.0) {
+                        String norm = normalizeSymbol(entry.getKey());
+                        if (norm != null) {
+                            if (indexSymbolRegistry != null) {
+                                norm = indexSymbolRegistry.normalizeSymbol(norm);
+                            }
+                            missingIndexSymbols.add(norm);
+                        }
+                    }
+                }
+                if (!missingIndexSymbols.isEmpty()) {
+                    try {
+                        List<com.am.common.investment.model.stockindice.StockIndicesMarketData> indexDocs =
+                                stockIndicesMarketDataService.findByIndexSymbols(missingIndexSymbols);
+                        if (indexDocs != null && !indexDocs.isEmpty()) {
+                            for (com.am.common.investment.model.stockindice.StockIndicesMarketData doc : indexDocs) {
+                                if (doc != null && doc.getIndexSymbol() != null && doc.getMetadata() != null
+                                        && doc.getMetadata().getPreviousClose() != null && doc.getMetadata().getPreviousClose() > 0) {
+                                    double pClose = doc.getMetadata().getPreviousClose();
+                                    for (Map.Entry<String, OHLCQuote> entry : result.entrySet()) {
+                                        String norm = normalizeSymbol(entry.getKey());
+                                        if (norm != null && indexSymbolRegistry != null) {
+                                            norm = indexSymbolRegistry.normalizeSymbol(norm);
+                                        }
+                                        if (doc.getIndexSymbol().equalsIgnoreCase(norm)) {
+                                            OHLCQuote q = entry.getValue();
+                                            if (q != null && q.getPreviousClose() == 0.0) {
+                                                q.setPreviousClose(pClose);
+                                                if (q.getLastPrice() > 0.0 && (q.getChange() == null || q.getChange() == 0.0)) {
+                                                    double chg = q.getLastPrice() - pClose;
+                                                    q.setChange(chg);
+                                                    q.setChangePercent((chg / pClose) * 100.0);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception idxEx) {
+                        log.warn("overlayLatestPrices", "Failed to fetch index previousClose from stock_indices_market_data: {}", idxEx.getMessage());
+                    }
                 }
             }
 

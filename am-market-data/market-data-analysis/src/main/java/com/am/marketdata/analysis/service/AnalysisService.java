@@ -635,6 +635,7 @@ public class AnalysisService {
             // producing the true real-time percentage move: ((lastPrice - previousClose) / previousClose) * 100.
             Map<String, OHLCQuote> dayQuotes = marketDataService.getOHLC(symbols, TimeFrame.DAY, bypassCache, null);
             if (dayQuotes != null && !dayQuotes.isEmpty()) {
+                Map<String, OHLCQuote> validQuotes = new LinkedHashMap<>();
                 for (String sym : symbols) {
                     OHLCQuote quote = dayQuotes.get(sym);
                     if (quote == null && sym.contains(":")) {
@@ -644,20 +645,36 @@ public class AnalysisService {
                         quote = dayQuotes.get("NSE:" + sym);
                     }
                     if (quote != null && isValidPrice(quote.getLastPrice())) {
-                        double prevClose = quote.getPreviousClose();
-                        if (!isValidPrice(prevClose) || Math.abs(quote.getLastPrice() - prevClose) < 0.0001) {
-                            Double cachedPrevClose = marketDataService.getPreviousClose(sym);
-                            if (cachedPrevClose == null && sym.contains(":")) {
-                                cachedPrevClose = marketDataService.getPreviousClose(sym.substring(sym.indexOf(":") + 1));
-                            }
-                            if (cachedPrevClose != null && isValidPrice(cachedPrevClose)) {
-                                prevClose = cachedPrevClose;
-                            }
+                        validQuotes.put(sym, quote);
+                    }
+                }
+                List<String> fallbackSymbols = validQuotes.entrySet().stream()
+                        .filter(entry -> needsHeatmapPreviousClose(entry.getValue()))
+                        .map(Map.Entry::getKey).toList();
+                Map<String, Double> previousCloses = fallbackSymbols.isEmpty()
+                        ? Map.of() : marketDataService.getPreviousCloses(fallbackSymbols);
+                List<String> bareSymbols = fallbackSymbols.stream()
+                        .filter(symbolKey -> symbolKey.contains(":") && previousCloses.get(symbolKey) == null)
+                        .map(symbolKey -> symbolKey.substring(symbolKey.indexOf(":") + 1))
+                        .distinct().toList();
+                Map<String, Double> bareCloses = bareSymbols.isEmpty()
+                        ? Map.of() : marketDataService.getPreviousCloses(bareSymbols);
+                for (Map.Entry<String, OHLCQuote> entry : validQuotes.entrySet()) {
+                    String sym = entry.getKey();
+                    OHLCQuote quote = entry.getValue();
+                    double prevClose = quote.getPreviousClose();
+                    if (needsHeatmapPreviousClose(quote)) {
+                        Double fallback = previousCloses.get(sym);
+                        if (fallback == null && sym.contains(":")) {
+                            fallback = bareCloses.get(sym.substring(sym.indexOf(":") + 1));
                         }
-                        if (isValidPrice(prevClose)) {
-                            double change = (quote.getLastPrice() - prevClose) / prevClose * 100.0;
-                            heatmap.put(sym, round2(change));
+                        if (fallback != null && isValidPrice(fallback)) {
+                            prevClose = fallback;
                         }
+                    }
+                    if (isValidPrice(prevClose)) {
+                        double change = (quote.getLastPrice() - prevClose) / prevClose * 100.0;
+                        heatmap.put(sym, round2(change));
                     }
                 }
             }
@@ -836,6 +853,11 @@ public class AnalysisService {
                 .max(Comparator.comparing(point -> point.getTime().toLocalDate()))
                 .map(OHLCVTPoint::getClose)
                 .orElse(null);
+    }
+
+    private boolean needsHeatmapPreviousClose(OHLCQuote quote) {
+        double close = quote.getPreviousClose();
+        return !isValidPrice(close) || Math.abs(quote.getLastPrice() - close) < 0.0001;
     }
 
     private Map<String, HistoricalData> fetchHeatmapHistory(List<String> symbols, LocalDate from, LocalDate to,

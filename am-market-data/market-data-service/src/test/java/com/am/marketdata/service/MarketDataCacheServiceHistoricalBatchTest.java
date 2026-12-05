@@ -14,6 +14,9 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
 import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.DayOfWeek;
+import java.time.ZonedDateTime;
 import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.List;
@@ -31,6 +34,64 @@ import static org.mockito.Mockito.*;
 
 class MarketDataCacheServiceHistoricalBatchTest {
 
+    private static LocalDate quoteSessionWithoutCalendar() {
+        ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Kolkata"));
+        LocalDate date = now.toLocalDate();
+        if (now.toLocalTime().isBefore(LocalTime.of(9, 15))) {
+            date = date.minusDays(1);
+        }
+        while (date.getDayOfWeek() == DayOfWeek.SATURDAY || date.getDayOfWeek() == DayOfWeek.SUNDAY) {
+            date = date.minusDays(1);
+        }
+        return date;
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void resolvesSessionDatedClosesWithOneRedisReadAndMatchesScalarResults() {
+        RedisTemplate<String, String> redis = mock(RedisTemplate.class);
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        String today = quoteSessionWithoutCalendar().toString();
+        List<String> keys = List.of("market:prev-close:TCS", "market:prev-close-date:TCS",
+                "market:latest-price:TCS", "market:prev-close:INFY", "market:prev-close-date:INFY",
+                "market:latest-price:INFY");
+        when(values.multiGet(keys)).thenReturn(Arrays.asList("2400", today, null, "1500", today, null));
+        MarketDataCacheService cache = new MarketDataCacheService(
+                mock(StockCacheService.class), new ObjectMapper(), redis, null, null, null);
+
+        assertEquals(Map.of("NSE:TCS", 2400.0, "INFY", 1500.0),
+                cache.getPreviousCloses(List.of("NSE:TCS", "INFY")));
+        assertEquals(2400.0, cache.getPreviousClose("NSE:TCS"));
+        assertEquals(1500.0, cache.getPreviousClose("INFY"));
+        assertEquals(Map.of("NSE:TCS", 2400.0, "INFY", 1500.0),
+                cache.getPreviousCloses(List.of("NSE:TCS", "INFY")));
+        verify(values).multiGet(keys);
+        verifyNoMoreInteractions(values);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void batchesMongoFallbackWhenRedisFailsAndRejectsStaleDocuments() {
+        RedisTemplate<String, String> redis = mock(RedisTemplate.class);
+        ValueOperations<String, String> values = mock(ValueOperations.class);
+        when(redis.opsForValue()).thenReturn(values);
+        when(values.multiGet(anyList())).thenThrow(new IllegalStateException("Redis unavailable"));
+        PreviousCloseRepository repository = mock(PreviousCloseRepository.class);
+        LocalDate session = quoteSessionWithoutCalendar();
+        when(repository.findAllById(List.of("TCS", "INFY"))).thenReturn(List.of(
+                PreviousCloseDocument.builder().symbol("TCS").tradeDate(session.toString())
+                        .previousClose(2400.0).build(),
+                PreviousCloseDocument.builder().symbol("INFY").tradeDate(session.minusDays(1).toString())
+                        .previousClose(1500.0).build()));
+        MarketDataCacheService cache = new MarketDataCacheService(
+                mock(StockCacheService.class), new ObjectMapper(), redis, repository, null, null);
+
+        assertEquals(Map.of("TCS", 2400.0), cache.getPreviousCloses(List.of("TCS", "INFY")));
+        verify(repository).findAllById(List.of("TCS", "INFY"));
+        verifyNoMoreInteractions(repository);
+    }
+
     @Test
     void usesOneDatedBaselineReadForIndexAliasesDuringAStreamBurst() {
         @SuppressWarnings("unchecked")
@@ -38,7 +99,7 @@ class MarketDataCacheServiceHistoricalBatchTest {
         @SuppressWarnings("unchecked")
         ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
-        String today = LocalDate.now(ZoneId.of("Asia/Kolkata")).toString();
+        String today = quoteSessionWithoutCalendar().toString();
         when(values.multiGet(anyList())).thenReturn(Arrays.asList("24000.0", today));
         MarketDataCacheService cache = new MarketDataCacheService(
                 mock(StockCacheService.class), new ObjectMapper(), redis, null, null, null);
@@ -49,7 +110,7 @@ class MarketDataCacheServiceHistoricalBatchTest {
     }
 
     @Test
-    void doesNotUseYesterdayMongoBaselineForTodayLiveQuote() {
+    void doesNotUseMongoBaselineFromBeforeExpectedSession() {
         @SuppressWarnings("unchecked")
         RedisTemplate<String, String> redis = mock(RedisTemplate.class);
         @SuppressWarnings("unchecked")
@@ -59,7 +120,7 @@ class MarketDataCacheServiceHistoricalBatchTest {
         when(repository.findById("TCS")).thenReturn(Optional.of(PreviousCloseDocument.builder()
                 .symbol("TCS")
                 .previousClose(24000.0)
-                .tradeDate(LocalDate.now(ZoneId.of("Asia/Kolkata")).minusDays(1).toString())
+                .tradeDate(quoteSessionWithoutCalendar().minusDays(1).toString())
                 .build()));
         MarketDataCacheService cache = new MarketDataCacheService(
                 mock(StockCacheService.class), new ObjectMapper(), redis, repository, null, null);

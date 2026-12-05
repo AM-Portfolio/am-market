@@ -35,4 +35,13 @@ public class CustomJwtAuthenticationToken extends AbstractAuthenticationToken {
     public UserContext getUserContext() {
         return userContext;
     }
+
+    /**
+     * Spring MVC exposes Authentication as Principal. Returning the verified JWT
+     * subject here keeps downstream ownership checks independent of custom headers.
+     */
+    @Override
+    public String getName() {
+        return userContext.getUserId();
+    }
 }

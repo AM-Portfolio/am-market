@@ -9,10 +9,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.*;
 
+import java.security.Principal;
 import java.util.List;
-import java.util.Map;
 
 /**
  * REST Controller exposing Multi-Watchlist management endpoints.
@@ -32,8 +33,8 @@ public class WatchlistController {
      * Retrieves all custom watchlists owned by the user (max 5).
      */
     @GetMapping
-    public ResponseEntity<List<WatchlistDto>> getUserWatchlists(
-            @RequestHeader(value = "X-User-Id", required = false, defaultValue = "demo-user") String userId) {
+    public ResponseEntity<List<WatchlistDto>> getUserWatchlists(Principal principal) {
+        String userId = authenticatedUserId(principal);
         try (FlowSpan span = flowLogger.start("watchlists.get_all", "userId", userId)) {
             try {
                 List<WatchlistDto> watchlists = watchlistService.getUserWatchlists(userId);
@@ -52,8 +53,9 @@ public class WatchlistController {
      */
     @PostMapping
     public ResponseEntity<WatchlistDto> createWatchlist(
-            @RequestHeader(value = "X-User-Id", required = false, defaultValue = "demo-user") String userId,
+            Principal principal,
             @Valid @RequestBody CreateWatchlistRequest request) {
+        String userId = authenticatedUserId(principal);
         try (FlowSpan span = flowLogger.start("watchlists.create", "userId", userId, "name", request.getName())) {
             try {
                 WatchlistDto created = watchlistService.createWatchlist(userId, request.getName());
@@ -72,9 +74,10 @@ public class WatchlistController {
      */
     @PutMapping("/{watchlistId}")
     public ResponseEntity<WatchlistDto> renameWatchlist(
-            @RequestHeader(value = "X-User-Id", required = false, defaultValue = "demo-user") String userId,
+            Principal principal,
             @PathVariable String watchlistId,
             @Valid @RequestBody CreateWatchlistRequest request) {
+        String userId = authenticatedUserId(principal);
         try (FlowSpan span = flowLogger.start("watchlists.rename", "userId", userId, "watchlistId", watchlistId)) {
             try {
                 WatchlistDto updated = watchlistService.renameWatchlist(userId, watchlistId, request.getName());
@@ -93,8 +96,9 @@ public class WatchlistController {
      */
     @DeleteMapping("/{watchlistId}")
     public ResponseEntity<Void> deleteWatchlist(
-            @RequestHeader(value = "X-User-Id", required = false, defaultValue = "demo-user") String userId,
+            Principal principal,
             @PathVariable String watchlistId) {
+        String userId = authenticatedUserId(principal);
         try (FlowSpan span = flowLogger.start("watchlists.delete", "userId", userId, "watchlistId", watchlistId)) {
             try {
                 watchlistService.deleteWatchlist(userId, watchlistId);
@@ -113,8 +117,9 @@ public class WatchlistController {
      */
     @GetMapping("/{watchlistId}/items")
     public ResponseEntity<List<WatchlistItemDto>> getWatchlistItems(
-            @RequestHeader(value = "X-User-Id", required = false, defaultValue = "demo-user") String userId,
+            Principal principal,
             @PathVariable String watchlistId) {
+        String userId = authenticatedUserId(principal);
         try (FlowSpan span = flowLogger.start("watchlists.get_items", "userId", userId, "watchlistId", watchlistId)) {
             try {
                 List<WatchlistItemDto> items = watchlistService.getWatchlistItems(userId, watchlistId);
@@ -134,9 +139,10 @@ public class WatchlistController {
      */
     @PostMapping("/{watchlistId}/items")
     public ResponseEntity<WatchlistItemDto> addStockToWatchlist(
-            @RequestHeader(value = "X-User-Id", required = false, defaultValue = "demo-user") String userId,
+            Principal principal,
             @PathVariable String watchlistId,
             @Valid @RequestBody AddToWatchlistRequest request) {
+        String userId = authenticatedUserId(principal);
         String exchange = request.getExchange();
         try (FlowSpan span = flowLogger.start("watchlists.add_item", "userId", userId, "watchlistId", watchlistId, "symbol", request.getSymbol(), "exchange", exchange)) {
             try {
@@ -157,10 +163,11 @@ public class WatchlistController {
      */
     @DeleteMapping("/{watchlistId}/items/{symbol}")
     public ResponseEntity<Void> removeStockFromWatchlist(
-            @RequestHeader(value = "X-User-Id", required = false, defaultValue = "demo-user") String userId,
+            Principal principal,
             @PathVariable String watchlistId,
             @PathVariable String symbol,
             @RequestParam(value = "exchange", required = false) String exchange) {
+        String userId = authenticatedUserId(principal);
         try (FlowSpan span = flowLogger.start("watchlists.remove_item", "userId", userId, "watchlistId", watchlistId, "symbol", symbol, "exchange", exchange)) {
             try {
                 watchlistService.removeStockFromWatchlist(userId, watchlistId, symbol, exchange);
@@ -181,9 +188,10 @@ public class WatchlistController {
      */
     @GetMapping("/check/{symbol}")
     public ResponseEntity<List<WatchlistCheckStatusDto>> checkSymbolAcrossWatchlists(
-            @RequestHeader(value = "X-User-Id", required = false, defaultValue = "demo-user") String userId,
+            Principal principal,
             @PathVariable String symbol,
             @RequestParam(value = "exchange", required = false) String exchange) {
+        String userId = authenticatedUserId(principal);
         try (FlowSpan span = flowLogger.start("watchlists.check_symbol", "userId", userId, "symbol", symbol, "exchange", exchange)) {
             try {
                 List<WatchlistCheckStatusDto> statuses = watchlistService.checkSymbolAcrossWatchlists(userId, symbol, exchange);
@@ -195,5 +203,12 @@ public class WatchlistController {
                 throw e;
             }
         }
+    }
+
+    private String authenticatedUserId(Principal principal) {
+        if (principal == null || principal.getName() == null || principal.getName().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Authentication required");
+        }
+        return principal.getName();
     }
 }

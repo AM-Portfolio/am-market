@@ -24,6 +24,7 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
@@ -329,7 +330,7 @@ public class MarketDataPersistenceService implements com.am.marketdata.common.se
                     .index(symbol)
                     .indexSymbol(symbol)
                     .marketData(marketData)
-                    .timestamp(LocalDateTime.now(ZoneId.of("Asia/Kolkata")))
+                    .timestamp(LocalDateTime.now(ZoneOffset.UTC))
                     .build();
 
             marketIndexIndicesService.save(indexData);
