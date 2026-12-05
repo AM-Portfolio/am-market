@@ -426,24 +426,20 @@ public class UpstoxMarketDataProvider implements MarketDataProvider {
 
     private Instant resolveQuoteTimestamp(
             com.am.marketdata.provider.upstox.model.common.StockQuote quote) {
-        if (quote.getLastUpdateTime() != null) {
-            return quote.getLastUpdateTime().toInstant();
-        }
         String lastTradeTime = quote.getLastTradeTime();
-        if (lastTradeTime == null || lastTradeTime.isBlank()) {
-            return null;
-        }
-        try {
-            // Upstox sends last_trade_time as epoch milliseconds, unlike timestamp which is ISO-8601.
-            return Instant.ofEpochMilli(Long.parseLong(lastTradeTime));
-        } catch (NumberFormatException ignored) {
+        if (lastTradeTime != null && !lastTradeTime.isBlank()) {
             try {
-                return java.time.OffsetDateTime.parse(lastTradeTime).toInstant();
-            } catch (java.time.format.DateTimeParseException parseException) {
-                log.warn("getOHLC", "Ignoring unsupported Upstox quote timestamp format");
-                return null;
+                // Upstox sends last_trade_time as epoch milliseconds, unlike timestamp which is ISO-8601.
+                return Instant.ofEpochMilli(Long.parseLong(lastTradeTime));
+            } catch (NumberFormatException ignored) {
+                try {
+                    return java.time.OffsetDateTime.parse(lastTradeTime).toInstant();
+                } catch (java.time.format.DateTimeParseException parseException) {
+                    log.warn("getOHLC", "Ignoring unsupported Upstox quote timestamp format");
+                }
             }
         }
+        return quote.getLastUpdateTime() != null ? quote.getLastUpdateTime().toInstant() : null;
     }
 
     private List<QuoteDepthLevel> toProviderNeutralDepthLevels(

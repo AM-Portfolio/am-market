@@ -26,17 +26,9 @@ public final class SymbolParseUtils {
             return new HashSet<>();
         }
 
-        String defaultExchange = (exchange != null && !exchange.isBlank()) ? exchange.trim().toUpperCase() : "NSE";
-
         return Arrays.stream(symbols.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
-                .map(s -> {
-                    if (s.contains(":") || s.contains("|")) {
-                        return s;
-                    }
-                    return defaultExchange + ":" + s;
-                })
                 .collect(Collectors.toSet());
     }
 
