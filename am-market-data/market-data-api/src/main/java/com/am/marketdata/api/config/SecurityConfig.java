@@ -22,7 +22,7 @@ public class SecurityConfig {
     private final AppLogger log = AppLogger.getLogger();
 
     // The security profile uses am.security.enabled; SECURITY_ENABLED remains an explicit deployment override.
-    @Value("${SECURITY_ENABLED:${am.security.enabled:${security.enabled:false}}}")
+    @Value("${SECURITY_ENABLED:${am.security.enabled:${security.enabled:true}}}")
     private boolean securityEnabled;
 
     @Value("${OIDC_JWKS_URI:${am.security.oidc.jwk-set-uri:http://localhost:8001/realms/am-realm/protocol/openid-connect/certs}}")
@@ -83,11 +83,13 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**",
                                 "/v3/api-docs.yaml",
-                                "/ws/**",
-                                "/v1/**")
+                                "/ws/**")
                         .permitAll()
-                        .anyRequest().denyAll();
-            });
+                        .anyRequest().authenticated();
+            })
+            .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt -> jwt
+                    .decoder(jwtDecoder())
+                    .jwtAuthenticationConverter(new com.am.marketdata.api.security.CustomJwtConverter())));
 
         } else {
             log.warn(methodName, "Applying DEVELOPMENT security configuration (ALL ENDPOINTS PUBLIC)");

@@ -543,7 +543,7 @@ public class UpstoxSymbolResolver implements SymbolResolver {
                 if (cached != null) {
                     return cached.target();
                 }
-                symbolAliasCache.put(cleaned, new CachedAlias(cleaned, now + ALIAS_MISS_TTL_MS));
+                return cleaned;
             }
         }
         return target != null ? target : cleaned;

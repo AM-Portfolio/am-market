@@ -167,8 +167,10 @@ public class MarketAnalyticsService {
             boolean hasNoCandles = response.getData() == null || response.getData().isEmpty()
                     || response.getData().values().stream().allMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().isEmpty());
 
-            boolean isSessionMature = isBeforeMarketOpen || !time.isBefore(java.time.LocalTime.of(11, 0));
-            boolean hasIncompleteCandles = hasNoCandles || (isSessionMature && response.getData() != null && response.getData().values().stream()
+            boolean isSessionMature = !isBeforeMarketOpen && !time.isBefore(java.time.LocalTime.of(11, 0));
+            String intervalKey = request.getInterval() != null ? request.getInterval().getApiValue().toUpperCase() : "";
+            boolean isCoarseInterval = Set.of("15M", "30M", "1H", "4H").contains(intervalKey);
+            boolean hasIncompleteCandles = hasNoCandles || (isSessionMature && !isCoarseInterval && response.getData() != null && response.getData().values().stream()
                     .anyMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().size() < 25));
             boolean hasFlatline = isFlatlineOrInvalidCandles(response);
 
@@ -377,7 +379,7 @@ public class MarketAnalyticsService {
                 double delta = maxClose - minClose;
                 // If price > 1000 and session range is less than 1.0 point (flatline/micro-sine artifact),
                 // or for any asset delta is exactly 0.0 across 5+ candles
-                if (delta == 0.0 || (minClose > 1000.0 && delta < 1.0)) {
+                if (delta == 0.0) {
                     return true;
                 }
             }

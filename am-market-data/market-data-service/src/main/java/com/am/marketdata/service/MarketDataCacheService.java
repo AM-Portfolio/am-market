@@ -1310,8 +1310,7 @@ public class MarketDataCacheService {
                                         : (rawSymbol.contains("|") ? rawSymbol.substring(0, rawSymbol.indexOf('|')) : "NSE");
                                 LocalDate expectedDate = expectedQuoteSessionDate(exchange);
                                 boolean isSessionMatch = document != null && document.getPreviousClose() != null && document.getPreviousClose() > 0
-                                        && ((expectedDate != null && expectedDate.toString().equals(document.getTradeDate()))
-                                        || (document.getUpdatedAt() != null && java.time.Duration.between(document.getUpdatedAt(), java.time.Instant.now()).toHours() <= 72));
+                                        && expectedDate != null && expectedDate.toString().equals(document.getTradeDate());
                                 if (isSessionMatch) {
                                     quote.setPreviousClose(document.getPreviousClose());
                                     if (quote.getLastPrice() > 0.0 && (quote.getChange() == null || quote.getChange() == 0.0)) {
