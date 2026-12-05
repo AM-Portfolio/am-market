@@ -26,9 +26,17 @@ public final class SymbolParseUtils {
             return new HashSet<>();
         }
 
+        String explicitExchange = (exchange != null && !exchange.isBlank()) ? exchange.trim().toUpperCase() : null;
+
         return Arrays.stream(symbols.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
+                .map(s -> {
+                    if (s.contains(":") || s.contains("|") || explicitExchange == null) {
+                        return s;
+                    }
+                    return explicitExchange + ":" + s;
+                })
                 .collect(Collectors.toSet());
     }
 

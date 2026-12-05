@@ -31,6 +31,9 @@ public class SecurityConfig {
     @Value("${OIDC_ISSUER_URI:${am.security.oidc.issuer-uri:http://localhost:8001/realms/am-realm}}")
     private String issuerUri;
 
+    @Value("${JWT_SECRET:${am.security.jwt.secret:}}")
+    private String jwtSecret;
+
     @PostConstruct
     public void init() {
         String methodName = "init";
@@ -83,7 +86,8 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**",
                                 "/v3/api-docs.yaml",
-                                "/ws/**")
+                                "/ws/**",
+                                "/v1/market-data/auth/**")
                         .permitAll()
                         .anyRequest().authenticated();
             })
@@ -111,8 +115,28 @@ public class SecurityConfig {
 
     @Bean
     public JwtDecoder jwtDecoder() {
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
-        decoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(issuerUri));
-        return decoder;
+        NimbusJwtDecoder oidcDecoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
+        oidcDecoder.setJwtValidator(JwtValidators.createDefaultWithIssuer(issuerUri));
+
+        NimbusJwtDecoder hs256Decoder = null;
+        if (jwtSecret != null && !jwtSecret.isBlank()) {
+            javax.crypto.SecretKey key = new javax.crypto.spec.SecretKeySpec(
+                    jwtSecret.getBytes(java.nio.charset.StandardCharsets.UTF_8), "HmacSHA256");
+            hs256Decoder = NimbusJwtDecoder.withSecretKey(key)
+                    .macAlgorithm(org.springframework.security.oauth2.jose.jws.MacAlgorithm.HS256)
+                    .build();
+        }
+
+        final NimbusJwtDecoder fallbackDecoder = hs256Decoder;
+        return token -> {
+            try {
+                return oidcDecoder.decode(token);
+            } catch (org.springframework.security.oauth2.jwt.JwtException oidcEx) {
+                if (fallbackDecoder != null) {
+                    return fallbackDecoder.decode(token);
+                }
+                throw oidcEx;
+            }
+        };
     }
 }
