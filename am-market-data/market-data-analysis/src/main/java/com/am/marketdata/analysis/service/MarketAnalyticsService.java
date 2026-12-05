@@ -167,7 +167,8 @@ public class MarketAnalyticsService {
             boolean hasNoCandles = response.getData() == null || response.getData().isEmpty()
                     || response.getData().values().stream().allMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().isEmpty());
 
-            boolean isSessionMature = !isBeforeMarketOpen && !time.isBefore(java.time.LocalTime.of(11, 0));
+            boolean isPastTradingDay = targetDate.isBefore(istNow.toLocalDate());
+            boolean isSessionMature = isPastTradingDay || (!isBeforeMarketOpen && !time.isBefore(java.time.LocalTime.of(11, 0)));
             String intervalKey = request.getInterval() != null ? request.getInterval().getApiValue().toUpperCase() : "";
             boolean isCoarseInterval = Set.of("15M", "30M", "1H", "4H").contains(intervalKey);
             boolean hasIncompleteCandles = hasNoCandles || (isSessionMature && !isCoarseInterval && response.getData() != null && response.getData().values().stream()
