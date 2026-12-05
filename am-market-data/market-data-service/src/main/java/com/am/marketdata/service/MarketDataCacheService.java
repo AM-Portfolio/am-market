@@ -721,7 +721,14 @@ public class MarketDataCacheService {
     private void doCacheOHLCDataInternal(Map<String, OHLCQuote> ohlcData, TimeFrame timeFrame) {
         try {
             String interval = timeFrame != null ? timeFrame.getApiValue() : "1D";
-            String today = LocalDate.now().format(DateTimeFormatter.ISO_LOCAL_DATE);
+            // Cache OHLC under the exchange session date, not calendar/UTC date.
+            // On weekends and NSE holidays this resolves to the last valid session,
+            // so read and write paths address the same Redis key and do not fall
+            // through to the provider on every request.
+            LocalDate resolvedSessionDate = expectedQuoteSessionDate("NSE");
+            String today = (resolvedSessionDate != null ? resolvedSessionDate
+                    : LocalDate.now(ZoneId.of("Asia/Kolkata")))
+                    .format(DateTimeFormatter.ISO_LOCAL_DATE);
 
             log.info("[INTERVAL_TRACE]", String.format(
                     "MarketDataCacheService.cacheOHLCData: Caching %d symbols with timeFrame: %s (enum: %s, apiValue: %s) for date: %s",
