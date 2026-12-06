@@ -26,16 +26,16 @@ public final class SymbolParseUtils {
             return new HashSet<>();
         }
 
-        String defaultExchange = (exchange != null && !exchange.isBlank()) ? exchange.trim().toUpperCase() : "NSE";
+        String explicitExchange = (exchange != null && !exchange.isBlank()) ? exchange.trim().toUpperCase() : null;
 
         return Arrays.stream(symbols.split(","))
                 .map(String::trim)
                 .filter(s -> !s.isEmpty())
                 .map(s -> {
-                    if (s.contains(":") || s.contains("|")) {
+                    if (s.contains(":") || s.contains("|") || explicitExchange == null) {
                         return s;
                     }
-                    return defaultExchange + ":" + s;
+                    return explicitExchange + ":" + s;
                 })
                 .collect(Collectors.toSet());
     }

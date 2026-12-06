@@ -35,8 +35,13 @@ public class UpstoxSymbolResolver implements SymbolResolver {
 
     private final com.am.marketdata.provider.upstox.repo.SymbolAliasRepository symbolAliasRepository;
 
+    private static final long ALIAS_HIT_TTL_MS = 2 * 60 * 60 * 1000L;
+    private static final long ALIAS_MISS_TTL_MS = 5 * 60 * 1000L;
+
+    private record CachedAlias(String target, long expiresAtMillis) {}
+
     private final Map<String, String> isinRemapCache = new java.util.concurrent.ConcurrentHashMap<>();
-    private final Map<String, String> symbolAliasCache = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, CachedAlias> symbolAliasCache = new java.util.concurrent.ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired
     public UpstoxSymbolResolver(
@@ -73,8 +78,10 @@ public class UpstoxSymbolResolver implements SymbolResolver {
             com.fasterxml.jackson.databind.ObjectMapper mapper = new com.fasterxml.jackson.databind.ObjectMapper();
             com.fasterxml.jackson.databind.JsonNode root = mapper.readTree(is);
             if (root.has("symbolAliases")) {
+                long expiresAt = System.currentTimeMillis() + ALIAS_HIT_TTL_MS;
                 root.get("symbolAliases").fields().forEachRemaining(entry -> {
-                    symbolAliasCache.put(entry.getKey().trim().toUpperCase(), entry.getValue().asText().trim().toUpperCase());
+                    symbolAliasCache.put(entry.getKey().trim().toUpperCase(),
+                            new CachedAlias(entry.getValue().asText().trim().toUpperCase(), expiresAt));
                 });
             }
             if (root.has("isinAliases")) {
@@ -102,7 +109,8 @@ public class UpstoxSymbolResolver implements SymbolResolver {
                     if ("ISIN".equalsIgnoreCase(alias.getType())) {
                         isinRemapCache.put(alias.getId().trim().toUpperCase(), alias.getTarget().trim().toUpperCase());
                     } else {
-                        symbolAliasCache.put(alias.getId().trim().toUpperCase(), alias.getTarget().trim().toUpperCase());
+                        symbolAliasCache.put(alias.getId().trim().toUpperCase(),
+                                new CachedAlias(alias.getTarget().trim().toUpperCase(), System.currentTimeMillis() + ALIAS_HIT_TTL_MS));
                     }
                 }
                 log.info("UpstoxSymbolResolver", "Merged aliases from DB into cache. Current total: " + isinRemapCache.size() + " ISIN remaps, " + symbolAliasCache.size() + " symbol aliases");
@@ -519,15 +527,23 @@ public class UpstoxSymbolResolver implements SymbolResolver {
             }
             cleaned = cleaned.substring(delimiter + 1).trim();
         }
-        String target = symbolAliasCache.get(cleaned);
+        long now = System.currentTimeMillis();
+        CachedAlias cached = symbolAliasCache.get(cleaned);
+        String target = (cached != null && now < cached.expiresAtMillis()) ? cached.target() : null;
         if (target == null && symbolAliasRepository != null) {
             try {
                 java.util.Optional<com.am.marketdata.common.model.SymbolAlias> found = symbolAliasRepository.findById(cleaned);
                 if (found.isPresent() && found.get().getTarget() != null) {
                     target = found.get().getTarget().trim().toUpperCase();
-                    symbolAliasCache.put(cleaned, target);
+                    symbolAliasCache.put(cleaned, new CachedAlias(target, now + ALIAS_HIT_TTL_MS));
+                } else {
+                    symbolAliasCache.put(cleaned, new CachedAlias(cleaned, now + ALIAS_MISS_TTL_MS));
                 }
             } catch (Exception ignored) {
+                if (cached != null) {
+                    return cached.target();
+                }
+                return cleaned;
             }
         }
         return target != null ? target : cleaned;
