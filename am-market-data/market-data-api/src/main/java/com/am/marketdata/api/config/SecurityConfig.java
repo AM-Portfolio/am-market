@@ -80,9 +80,7 @@ public class SecurityConfig {
             http.authorizeHttpRequests(auth -> {
                 auth
                         .requestMatchers(
-                                "/actuator/health",
-                                "/actuator/health/live",
-                                "/actuator/health/ready",
+                                "/actuator/health/**",
                                 "/swagger-ui/**",
                                 "/v3/api-docs/**",
                                 "/v3/api-docs.yaml",
