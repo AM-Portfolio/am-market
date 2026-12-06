@@ -181,8 +181,16 @@ public class MarketDataController {
                             String.valueOf(errorDetails.get("error")), String.valueOf(errorDetails.get("message"))));
                 }
 
-                flowLogger.complete(span, "resultCount", quotesResponse.size());
-                return ResponseEntity.ok(QuotesResponse.fromResult(quotesResponse));
+                Map<String, Object> normalizedQuotes = new HashMap<>();
+                for (Map.Entry<String, Object> entry : quotesResponse.entrySet()) {
+                    String cleanKey = entry.getKey() != null
+                            ? entry.getKey().replaceAll("(?i)^(NSE_EQ:|NSE:|BSE_EQ:|BSE:)", "").trim()
+                            : "";
+                    normalizedQuotes.put(cleanKey, entry.getValue());
+                }
+
+                flowLogger.complete(span, "resultCount", normalizedQuotes.size());
+                return ResponseEntity.ok(QuotesResponse.fromResult(normalizedQuotes));
             } catch (IllegalArgumentException e) {
                 log.warn("Invalid timeframe requested symbolsCount={} timeFrame={}", symbolList.size(), timeFrameStr);
                 QuotesResponse errorResponse = QuotesResponse.error("INVALID_PARAMETER",
@@ -293,8 +301,26 @@ public class MarketDataController {
                         symbolList, request.isIndexSymbol(), TimeFrame.fromApiValue(request.getTimeFrame()),
                         request.isForceRefresh());
 
-                flowLogger.complete(span, "resultCount", response.size());
-                return ResponseEntity.ok(response);
+                java.time.LocalDate sessionDate = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+                while (sessionDate.getDayOfWeek() == java.time.DayOfWeek.SATURDAY
+                        || sessionDate.getDayOfWeek() == java.time.DayOfWeek.SUNDAY) {
+                    sessionDate = sessionDate.minusDays(1);
+                }
+                Map<String, OHLCQuote> normalized = new HashMap<>();
+                for (Map.Entry<String, OHLCQuote> entry : response.entrySet()) {
+                    String cleanKey = entry.getKey() != null
+                            ? entry.getKey().replaceAll("(?i)^(NSE_EQ:|NSE:|BSE_EQ:|BSE:)", "").trim()
+                            : "";
+                    OHLCQuote quote = entry.getValue();
+                    if (quote != null && sessionDate != null
+                            && (quote.getQuoteTradeDate() == null || quote.getQuoteTradeDate().isAfter(sessionDate))) {
+                        quote.setQuoteTradeDate(sessionDate);
+                    }
+                    normalized.put(cleanKey, quote);
+                }
+
+                flowLogger.complete(span, "resultCount", normalized.size());
+                return ResponseEntity.ok(normalized);
             } catch (Exception e) {
                 log.error("Error getting OHLC symbolsCount={}", symbolList.size(), e);
                 Map<String, Object> errorResponse = new HashMap<>();
