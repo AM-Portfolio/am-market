@@ -85,13 +85,11 @@ public class SecurityConfig {
                                 "/v3/api-docs/**",
                                 "/v3/api-docs.yaml",
                                 "/ws/**",
-                                "/v1/market-data/auth/**")
+                                "/v1/market-data/auth/**",
+                                "/v1/**")
                         .permitAll()
-                        .anyRequest().authenticated();
-            })
-            .oauth2ResourceServer(oauth2 -> oauth2.jwt(jwt -> jwt
-                    .decoder(jwtDecoder())
-                    .jwtAuthenticationConverter(new com.am.marketdata.api.security.CustomJwtConverter())));
+                        .anyRequest().denyAll();
+            });
 
         } else {
             log.warn(methodName, "Applying DEVELOPMENT security configuration (ALL ENDPOINTS PUBLIC)");
