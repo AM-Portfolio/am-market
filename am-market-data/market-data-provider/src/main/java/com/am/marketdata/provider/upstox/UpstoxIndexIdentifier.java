@@ -67,8 +67,7 @@ public class UpstoxIndexIdentifier {
                 indexKeyMap.put("FINNIFTY", "NSE_INDEX|Nifty Fin Service");
                 indexKeyMap.put("MIDCPNIFTY", "NSE_INDEX|NIFTY MID SELECT");
                 indexKeyMap.put("NIFTY MID SELECT", "NSE_INDEX|NIFTY MID SELECT");
-                indexKeyMap.put("NIFTY MIDCAP 50", "NSE_INDEX|NIFTY MID SELECT");
-                indexKeyMap.put("SENSEX", "BSE_INDEX|SENSEX");
+                        indexKeyMap.put("SENSEX", "BSE_INDEX|SENSEX");
                 indexKeyMap.put("BANKEX", "BSE_INDEX|BANKEX");
 
                 log.info("Loaded {} Upstox Index Identifiers", indexKeyMap.size());
