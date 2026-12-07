@@ -123,8 +123,8 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
             java.time.LocalDateTime firstPointTime = points.get(0).getTime();
             java.time.LocalDateTime lastPointTime = points.get(points.size() - 1).getTime();
 
-            long dataStartMs = firstPointTime.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
-            long dataEndMs = lastPointTime.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+            long dataStartMs = firstPointTime.atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli();
+            long dataEndMs = lastPointTime.atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli();
 
             // Logic:
             // 1. Data Start must be <= Request Start + Tolerance (Data shouldn't start too
@@ -290,8 +290,8 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
                 String val = interval.getApiValue().toLowerCase();
                 boolean isIntraday = val.contains("m") || val.contains("h");
                 long toleranceMs = isIntraday ? 0 : 7L * 24 * 60 * 60 * 1000;
-                long dataStartMs = firstPointTime.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
-                long dataEndMs = lastPointTime.atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli();
+                long dataStartMs = firstPointTime.atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli();
+                long dataEndMs = lastPointTime.atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli();
                 long validationStartMs = getFirstExpectedCandleTimeMs(requiredStartMs);
                 long validationEndMs = getLastExpectedCandleTimeMs(requiredEndMs);
 

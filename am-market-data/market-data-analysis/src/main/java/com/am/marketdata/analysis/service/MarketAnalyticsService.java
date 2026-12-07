@@ -46,19 +46,23 @@ public class MarketAnalyticsService {
         boolean isIndexSymbol = resolveChartSymbolType(canonicalSymbols, requestedIndexSymbol);
         String rangeKey = range == null || range.isBlank() ? "1Y" : range.trim().toUpperCase(Locale.ROOT);
 
-        String chartCacheKey = "analysis:charts:" + (canonicalSymbols != null ? canonicalSymbols.trim().toUpperCase(Locale.ROOT) : "")
-                + ":" + rangeKey + ":" + isIndexSymbol;
+        java.time.ZoneId marketZone = java.time.ZoneId.of("Asia/Kolkata");
+        java.time.ZonedDateTime istNow = java.time.ZonedDateTime.now(marketZone);
+        java.time.LocalDate sessionDate = resolveChartSessionDate(istNow, isIndexSymbol);
+        String chartCacheKey = "analysis:charts:v2:" + (canonicalSymbols != null ? canonicalSymbols.trim().toUpperCase(Locale.ROOT) : "")
+                + ":" + rangeKey + ":" + isIndexSymbol + ":" + sessionDate;
         if (analysisRedisCache != null) {
             try {
                 String cachedJson = analysisRedisCache.getChartRawJson(chartCacheKey);
                 if (cachedJson != null && !cachedJson.isBlank()) {
                     com.am.marketdata.api.model.HistoricalDataResponseV1 cached = analysisRedisCache.getRedisObjectMapper().readValue(
                             cachedJson, com.am.marketdata.api.model.HistoricalDataResponseV1.class);
-                    if (!isFlatlineOrInvalidCandles(cached)) {
+                    if (!isInvalidChartCache(cached, rangeKey)) {
                         ensureRequestedSymbolAliases(cached, symbols, canonicalSymbols);
                         return cached;
                     } else {
-                        log.warn("getHistoricalCharts", "Cached chart data for " + chartCacheKey + " contains flatline artifact; discarding cache and re-fetching");
+                        log.warn("getHistoricalCharts", "Cached chart data for " + chartCacheKey + " is incomplete or invalid; discarding cache and re-fetching");
+                        analysisRedisCache.deleteChartRawJson(chartCacheKey);
                     }
                 }
             } catch (Exception e) {
@@ -67,11 +71,10 @@ public class MarketAnalyticsService {
         }
 
         String interval = "1D";
-        java.time.LocalDateTime to = java.time.LocalDateTime.now();
+        java.time.LocalDateTime to = java.time.LocalDateTime.now(marketZone);
         java.time.LocalDateTime from = to.minusDays(1);
 
         // Detect if today is a weekend, holiday, or before market open. If so, roll back to the previous active trading day.
-        java.time.ZonedDateTime istNow = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
         java.time.LocalDate candidateDate = istNow.toLocalDate();
         java.time.LocalTime time = istNow.toLocalTime();
         boolean isBeforeMarketOpen = time.isBefore(java.time.LocalTime.of(9, 15));
@@ -251,7 +254,7 @@ public class MarketAnalyticsService {
                                                 .toEpochMilli();
                                         return timestamp >= symMinTime && timestamp <= symMaxTime;
                                     } catch (Exception e) {
-                                        return true;
+                                        return false;
                                     }
                                 })
                                 .filter(p -> p.getTime() != null)
@@ -324,9 +327,9 @@ public class MarketAnalyticsService {
 
             // Cache non-empty valid result in Redis with dynamic market-aware TTL (skip if corrupted/flatline)
             if (analysisRedisCache != null && response != null && response.getData() != null && !response.getData().isEmpty()) {
-                int minCachePoints = "1D".equalsIgnoreCase(rangeKey) ? 2 : 1;
                 boolean hasPoints = response.getData().values().stream()
-                        .anyMatch(sd -> sd != null && sd.getDataPoints() != null && sd.getDataPoints().size() >= minCachePoints);
+                        .anyMatch(sd -> sd != null && sd.getDataPoints() != null
+                                && (!"1D".equalsIgnoreCase(rangeKey) || sd.getDataPoints().size() >= 2));
                 hasFlatline = isFlatlineOrInvalidCandles(response);
                 if (hasPoints && !hasFlatline) {
                     try {
@@ -347,6 +350,36 @@ public class MarketAnalyticsService {
                     .message(e.getMessage())
                     .build();
         }
+    }
+
+    private boolean isInvalidChartCache(
+            com.am.marketdata.api.model.HistoricalDataResponseV1 response, String rangeKey) {
+        if (response == null || response.getError() != null || response.getData() == null
+                || response.getData().isEmpty() || isFlatlineOrInvalidCandles(response)) {
+            return true;
+        }
+        boolean oneDay = "1D".equalsIgnoreCase(rangeKey);
+        for (com.am.common.investment.model.historical.HistoricalData data : response.getData().values()) {
+            if (data == null || data.getDataPoints() == null || data.getDataPoints().isEmpty()) return true;
+            if (oneDay && data.getDataPoints().size() < 2) return true;
+            if (data.getDataPoints().stream().anyMatch(p -> p == null || p.getTime() == null || !isValidCandle(p))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static java.time.LocalDate resolveChartSessionDate(
+            java.time.ZonedDateTime now, boolean indexRequest) {
+        java.time.LocalDate candidate = now.toLocalDate();
+        if (now.toLocalTime().isBefore(java.time.LocalTime.of(9, 15))) candidate = candidate.minusDays(1);
+        if (indexRequest) {
+            while (candidate.getDayOfWeek() == java.time.DayOfWeek.SATURDAY
+                    || candidate.getDayOfWeek() == java.time.DayOfWeek.SUNDAY) {
+                candidate = candidate.minusDays(1);
+            }
+        }
+        return candidate;
     }
 
     private boolean isValidCandle(com.am.common.investment.model.historical.OHLCVTPoint point) {
