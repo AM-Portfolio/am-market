@@ -324,8 +324,9 @@ public class MarketAnalyticsService {
 
             // Cache non-empty valid result in Redis with dynamic market-aware TTL (skip if corrupted/flatline)
             if (analysisRedisCache != null && response != null && response.getData() != null && !response.getData().isEmpty()) {
+                int minCachePoints = "1D".equalsIgnoreCase(rangeKey) ? 2 : 1;
                 boolean hasPoints = response.getData().values().stream()
-                        .anyMatch(sd -> sd != null && sd.getDataPoints() != null && !sd.getDataPoints().isEmpty());
+                        .anyMatch(sd -> sd != null && sd.getDataPoints() != null && sd.getDataPoints().size() >= minCachePoints);
                 hasFlatline = isFlatlineOrInvalidCandles(response);
                 if (hasPoints && !hasFlatline) {
                     try {
