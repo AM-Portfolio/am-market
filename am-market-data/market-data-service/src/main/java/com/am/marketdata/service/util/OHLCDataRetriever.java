@@ -20,9 +20,17 @@ public class OHLCDataRetriever extends AbstractMarketDataRetriever<String, OHLCQ
 
     @Getter
     @Setter
-    private TimeFrame timeFrame = TimeFrame.DAY; // Default to 5-minute timeframe
+    private TimeFrame timeFrame = TimeFrame.DAY;
+    private final java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<Map<String, OHLCQuote>>> inFlightProviderFetches = new java.util.concurrent.ConcurrentHashMap<>();
 
     private final com.am.marketdata.service.kafka.producer.MarketDataProducer producer;
+
+    @Override
+    public Map<String, OHLCQuote> retrieveData(List<String> symbols, TimeFrame requestedTimeFrame,
+            boolean forceRefresh) {
+        timeFrame = requestedTimeFrame != null ? requestedTimeFrame : TimeFrame.DAY;
+        return super.retrieveData(symbols, timeFrame, forceRefresh);
+    }
 
     @Override
     protected String providerRequestIdentity() {
@@ -110,7 +118,8 @@ public class OHLCDataRetriever extends AbstractMarketDataRetriever<String, OHLCQ
      */
     @Override
     protected Map<String, OHLCQuote> retrieveFromDatabase(Set<String> remainingSymbols, TimeFrame timeFrame) {
-        if (remainingSymbols.isEmpty()) {
+        // The equity latest-price lookup has no candle interval and cannot supply a 5m bar.
+        if (remainingSymbols.isEmpty() || timeFrame == TimeFrame.FIVE_MINUTE) {
             return Collections.emptyMap();
         }
 
@@ -157,8 +166,24 @@ public class OHLCDataRetriever extends AbstractMarketDataRetriever<String, OHLCQ
                 symbols.size(), tfValue);
 
         try {
-            // Pass the timeFrame to the provider
-            Map<String, OHLCQuote> providerData = provider.getOHLC(symbols, timeFrame);
+            String flightKey = provider.getProviderName() + ":" + tfValue + ":"
+                    + symbols.stream().map(this::cleanSymbol).sorted().collect(java.util.stream.Collectors.joining(","));
+            java.util.concurrent.CompletableFuture<Map<String, OHLCQuote>> newFuture = new java.util.concurrent.CompletableFuture<>();
+            java.util.concurrent.CompletableFuture<Map<String, OHLCQuote>> existing = inFlightProviderFetches.putIfAbsent(flightKey, newFuture);
+            Map<String, OHLCQuote> providerData;
+            if (existing != null) {
+                providerData = existing.get(20, java.util.concurrent.TimeUnit.SECONDS);
+            } else {
+                try {
+                    providerData = provider.getOHLC(symbols, timeFrame);
+                    newFuture.complete(providerData != null ? providerData : Collections.emptyMap());
+                } catch (Throwable t) {
+                    newFuture.completeExceptionally(t);
+                    throw t;
+                } finally {
+                    inFlightProviderFetches.remove(flightKey, newFuture);
+                }
+            }
 
             if (providerData != null && !providerData.isEmpty()) {
                 log.info("[PROVIDER] {} Successfully fetched {} OHLC quotes from provider with timeFrame {}",
