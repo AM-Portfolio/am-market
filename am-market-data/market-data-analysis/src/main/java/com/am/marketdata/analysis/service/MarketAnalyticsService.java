@@ -171,8 +171,9 @@ public class MarketAnalyticsService {
             boolean isSessionMature = isPastTradingDay || (!isBeforeMarketOpen && !time.isBefore(java.time.LocalTime.of(11, 0)));
             String intervalKey = request.getInterval() != null ? request.getInterval().getApiValue().toUpperCase() : "";
             boolean isCoarseInterval = Set.of("15M", "30M", "1H", "4H").contains(intervalKey);
-            boolean hasIncompleteCandles = hasNoCandles || (isSessionMature && !isCoarseInterval && response.getData() != null && response.getData().values().stream()
-                    .anyMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().size() < 25));
+            boolean hasIncompleteCandles = hasNoCandles || (response.getData() != null && response.getData().values().stream()
+                    .anyMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().size() < 2
+                            || (isSessionMature && !isCoarseInterval && d.getDataPoints().size() < 25)));
             boolean hasFlatline = isFlatlineOrInvalidCandles(response);
 
             // If 1D chart returned 0 or sparse candles or flatline artifact (e.g. cold start or poisoned cache/influx),
