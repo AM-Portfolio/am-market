@@ -325,6 +325,23 @@ public class MarketAnalyticsService {
                 });
             }
 
+            if ("1D".equalsIgnoreCase(rangeKey) && response != null && response.getData() != null
+                    && response.getData().values().stream().anyMatch(
+                            sd -> sd == null || sd.getDataPoints() == null || sd.getDataPoints().size() < 2)) {
+                log.info("getHistoricalCharts", "1D chart had < 2 points after filtering for targetDate "
+                        + targetDate + "; forcing provider backfill");
+                try {
+                    request.setForceRefresh(true);
+                    com.am.marketdata.api.model.HistoricalDataResponseV1 refreshed =
+                            marketDataFetchService.processHistoricalDataRequest(request, false, true);
+                    if (refreshed != null && refreshed.getData() != null && !refreshed.getData().isEmpty()) {
+                        response = refreshed;
+                    }
+                } catch (Exception ex) {
+                    log.warn("getHistoricalCharts", "Post-filter provider backfill failed: " + ex.getMessage());
+                }
+            }
+
             // Cache non-empty valid result in Redis with dynamic market-aware TTL (skip if corrupted/flatline)
             if (analysisRedisCache != null && response != null && response.getData() != null && !response.getData().isEmpty()) {
                 boolean hasPoints = response.getData().values().stream()
