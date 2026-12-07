@@ -287,10 +287,6 @@ public class MarketDataPersistenceService implements com.am.marketdata.common.se
             return;
         }
 
-        if (!isIndianMarketTradingHours()) {
-            return;
-        }
-
         for (Map.Entry<String, OHLCQuote> entry : indexQuotes.entrySet()) {
             OHLCQuote quote = entry.getValue();
             if (quote == null || quote.getLastPrice() == 0.0 || !Double.isFinite(quote.getLastPrice()) || quote.getLastPrice() < 0.0) {

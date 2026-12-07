@@ -212,10 +212,11 @@ public class MarketAnalyticsService {
 
             filterChartPoints(response, range, rangeKey, targetDate, from);
 
+            int minPoints = isSessionMature ? 25 : 2;
             if ("1D".equalsIgnoreCase(rangeKey) && response != null && response.getData() != null
                     && response.getData().values().stream().anyMatch(
-                            sd -> sd == null || sd.getDataPoints() == null || sd.getDataPoints().size() < 2)) {
-                log.info("getHistoricalCharts", "1D chart had < 2 points after filtering for targetDate "
+                            sd -> sd == null || sd.getDataPoints() == null || sd.getDataPoints().size() < minPoints)) {
+                log.info("getHistoricalCharts", "1D chart had < " + minPoints + " points after filtering for targetDate "
                         + targetDate + "; forcing provider backfill");
                 try {
                     request.setForceRefresh(true);
