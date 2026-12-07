@@ -12,7 +12,8 @@ am:
       - "/market-data/actuator/**"
       - "/v1/market-data/auth/**"
     protected-paths:
-      - "/v1/**"
+      - "/v1/watchlists"
+      - "/v1/watchlists/**"
   api:
     core:
       exception-handler:

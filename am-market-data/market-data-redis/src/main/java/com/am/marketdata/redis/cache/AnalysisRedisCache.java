@@ -479,6 +479,17 @@ public class AnalysisRedisCache {
         return null;
     }
 
+    public void deleteChartRawJson(String key) {
+        if (key == null || !isRedisFeatureEnabled() || !redisCircuitBreaker.allowRequest()) return;
+        try {
+            redisTemplate.delete(key);
+            redisCircuitBreaker.recordSuccess();
+        } catch (Exception e) {
+            redisCircuitBreaker.recordFailure("chart-delete", e);
+            log.warn("deleteChartRawJson", "Error invalidating chart cache: " + e.getMessage());
+        }
+    }
+
     public com.fasterxml.jackson.databind.ObjectMapper getRedisObjectMapper() {
         return this.redisObjectMapper;
     }

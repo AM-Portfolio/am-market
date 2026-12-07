@@ -4,6 +4,8 @@ import org.springframework.core.convert.converter.Converter;
 import org.springframework.security.authentication.AbstractAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.oauth2.core.OAuth2AuthenticationException;
+import org.springframework.security.oauth2.core.OAuth2Error;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.util.ArrayList;
@@ -22,6 +24,11 @@ public class CustomJwtConverter implements Converter<Jwt, AbstractAuthentication
 
     private UserContext extractUserContext(Jwt jwt) {
         String userId = jwt.getSubject();
+        if (userId == null || userId.isBlank()) {
+            throw new OAuth2AuthenticationException(
+                    new OAuth2Error("invalid_token"),
+                    "JWT subject is required");
+        }
         String email = jwt.getClaimAsString("email");
         String name = jwt.getClaimAsString("name");
         String picture = jwt.getClaimAsString("picture");

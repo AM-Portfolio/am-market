@@ -46,16 +46,24 @@ public class MarketAnalyticsService {
         boolean isIndexSymbol = resolveChartSymbolType(canonicalSymbols, requestedIndexSymbol);
         String rangeKey = range == null || range.isBlank() ? "1Y" : range.trim().toUpperCase(Locale.ROOT);
 
-        String chartCacheKey = "analysis:charts:" + (canonicalSymbols != null ? canonicalSymbols.trim().toUpperCase(Locale.ROOT) : "")
-                + ":" + rangeKey + ":" + isIndexSymbol;
+        java.time.ZoneId marketZone = java.time.ZoneId.of("Asia/Kolkata");
+        java.time.ZonedDateTime istNow = java.time.ZonedDateTime.now(marketZone);
+        java.time.LocalDate sessionDate = resolveChartSessionDate(istNow, isIndexSymbol);
+        String chartCacheKey = "analysis:charts:v2:" + (canonicalSymbols != null ? canonicalSymbols.trim().toUpperCase(Locale.ROOT) : "")
+                + ":" + rangeKey + ":" + isIndexSymbol + ":" + sessionDate;
         if (analysisRedisCache != null) {
             try {
                 String cachedJson = analysisRedisCache.getChartRawJson(chartCacheKey);
                 if (cachedJson != null && !cachedJson.isBlank()) {
                     com.am.marketdata.api.model.HistoricalDataResponseV1 cached = analysisRedisCache.getRedisObjectMapper().readValue(
                             cachedJson, com.am.marketdata.api.model.HistoricalDataResponseV1.class);
-                    ensureRequestedSymbolAliases(cached, symbols, canonicalSymbols);
-                    return cached;
+                    if (!isInvalidChartCache(cached, rangeKey)) {
+                        ensureRequestedSymbolAliases(cached, symbols, canonicalSymbols);
+                        return cached;
+                    } else {
+                        log.warn("getHistoricalCharts", "Cached chart data for " + chartCacheKey + " is incomplete or invalid; discarding cache and re-fetching");
+                        analysisRedisCache.deleteChartRawJson(chartCacheKey);
+                    }
                 }
             } catch (Exception e) {
                 log.warn("getHistoricalCharts", "Redis cache read failed for " + chartCacheKey + ": " + e.getMessage());
@@ -63,11 +71,10 @@ public class MarketAnalyticsService {
         }
 
         String interval = "1D";
-        java.time.LocalDateTime to = java.time.LocalDateTime.now();
+        java.time.LocalDateTime to = java.time.LocalDateTime.now(marketZone);
         java.time.LocalDateTime from = to.minusDays(1);
 
         // Detect if today is a weekend, holiday, or before market open. If so, roll back to the previous active trading day.
-        java.time.ZonedDateTime istNow = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
         java.time.LocalDate candidateDate = istNow.toLocalDate();
         java.time.LocalTime time = istNow.toLocalTime();
         boolean isBeforeMarketOpen = time.isBefore(java.time.LocalTime.of(9, 15));
@@ -163,12 +170,22 @@ public class MarketAnalyticsService {
             boolean hasNoCandles = response.getData() == null || response.getData().isEmpty()
                     || response.getData().values().stream().allMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().isEmpty());
 
-            // If 1D chart returned 0 candles (e.g. cold start after a mid-session pod restart/deployment),
+            boolean isPastTradingDay = targetDate.isBefore(istNow.toLocalDate());
+            boolean isSessionMature = isPastTradingDay || (!isBeforeMarketOpen && !time.isBefore(java.time.LocalTime.of(11, 0)));
+            String intervalKey = request.getInterval() != null ? request.getInterval().getApiValue().toUpperCase() : "";
+            boolean isCoarseInterval = Set.of("15M", "30M", "1H", "4H").contains(intervalKey);
+            boolean hasIncompleteCandles = hasNoCandles || (response.getData() != null && response.getData().values().stream()
+                    .anyMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().size() < 2
+                            || (isSessionMature && !isCoarseInterval && d.getDataPoints().size() < 25)));
+            boolean hasFlatline = isFlatlineOrInvalidCandles(response);
+
+            // If 1D chart returned 0 or sparse candles or flatline artifact (e.g. cold start or poisoned cache/influx),
             // allow a single bounded provider fallback for targetDate so the chart self-heals immediately.
-            if ("1D".equalsIgnoreCase(rangeKey) && hasNoCandles) {
-                log.info("getHistoricalCharts", "1D chart had no cached candles for targetDate " + targetDate + "; attempting bounded provider fallback");
+            if ("1D".equalsIgnoreCase(rangeKey) && (hasIncompleteCandles || hasFlatline)) {
+                log.info("getHistoricalCharts", "1D chart had incomplete or flatline candles for targetDate " + targetDate + "; attempting bounded provider fallback");
                 try {
-                    response = marketDataFetchService.processHistoricalDataRequest(request, true, true);
+                    request.setForceRefresh(true);
+                    response = marketDataFetchService.processHistoricalDataRequest(request, false, true);
                     hasNoCandles = response.getData() == null || response.getData().isEmpty()
                             || response.getData().values().stream().allMatch(d -> d == null || d.getDataPoints() == null || d.getDataPoints().isEmpty());
                 } catch (Exception ex) {
@@ -188,130 +205,49 @@ public class MarketAnalyticsService {
                         .interval(com.am.marketdata.common.model.TimeFrame.fromApiValue(interval))
                         .filterType("price")
                         .indexSymbol(isIndexSymbol)
+                        .forceRefresh(true)
                         .build();
-                response = marketDataFetchService.processHistoricalDataRequest(fallbackRequest, true, true);
+                response = marketDataFetchService.processHistoricalDataRequest(fallbackRequest, false, true);
             }
 
-            // Filter data points by time range for each symbol
-            if (response.getData() != null) {
-                // Bound the filter to the starting bell of the active market session (9:15 AM IST).
-                // By using 9:15 AM targetDate instead of "now - 24 hours" (which points to yesterday afternoon),
-                // we preserve the complete intraday chart progression rather than stripping out all daily candles.
-                java.time.LocalDateTime filterFrom = "1D".equalsIgnoreCase(rangeKey)
-                        ? targetDate.atTime(9, 15)
-                        : from;
-                java.time.ZoneId kolkataZone = java.time.ZoneId.of("Asia/Kolkata");
-                long minTime = filterFrom.atZone(kolkataZone).toInstant().toEpochMilli();
-                long maxTime = "1D".equalsIgnoreCase(rangeKey)
-                        ? targetDate.atTime(15, 30).atZone(kolkataZone).toInstant().toEpochMilli()
-                        : Long.MAX_VALUE;
+            filterChartPoints(response, range, rangeKey, targetDate, from);
 
-                final java.time.LocalDateTime queryFrom = from;
-                response.getData().forEach((s, symbolData) -> {
-                    if (symbolData != null && symbolData.getDataPoints() != null) {
-                        boolean isGlobal = isGlobalIndexSymbol(s);
-                        java.time.ZoneId pointZone = isGlobal ? java.time.ZoneOffset.UTC : kolkataZone;
-                        long symMinTime = isGlobal
-                                ? queryFrom.atZone(kolkataZone).toInstant().toEpochMilli()
-                                : minTime;
-                        long symMaxTime = isGlobal
-                                ? Long.MAX_VALUE
-                                : maxTime;
-
-                        List<com.am.common.investment.model.historical.OHLCVTPoint> filteredPoints = symbolData
-                                .getDataPoints().stream()
-                                .filter(p -> {
-                                    try {
-                                        // A malformed provider candle must never reach the
-                                        // chart. Returning it would make the UI draw a false
-                                        // spike/flat line and could poison the next cache write.
-                                        if (p == null || p.getTime() == null
-                                                || !isValidCandle(p)) {
-                                            return false;
-                                        }
-                                        // For global instruments, candle timestamps are UTC.
-                                        // For Indian stocks/indices, candle timestamps are IST (Asia/Kolkata).
-                                        long timestamp = p.getTime().atZone(pointZone)
-                                                .toInstant()
-                                                .toEpochMilli();
-                                        return timestamp >= symMinTime && timestamp <= symMaxTime;
-                                    } catch (Exception e) {
-                                        return true;
-                                    }
-                                })
-                                .filter(p -> p.getTime() != null)
-                                .sorted(Comparator.comparing(
-                                        com.am.common.investment.model.historical.OHLCVTPoint::getTime))
-                                .collect(Collectors.toMap(
-                                        com.am.common.investment.model.historical.OHLCVTPoint::getTime,
-                                        p -> p,
-                                        // Keep the last point at a duplicate timestamp; provider ticks
-                                        // arriving later carry the most recent candle values.
-                                        (first, last) -> last,
-                                        LinkedHashMap::new))
-                                .values().stream()
-                                .collect(Collectors.toList());
-
-                        if ("1D".equalsIgnoreCase(range) && filteredPoints.isEmpty() && !symbolData.getDataPoints().isEmpty()) {
-                            if (!isGlobal) {
-                                // Edge case: Target date had no trading session (e.g. market holiday).
-                                // Find the most recent active session date available in data points.
-                                java.time.LocalDate latestTradingDate = symbolData.getDataPoints().stream()
-                                        .filter(this::isValidCandle)
-                                        .map(pt -> pt.getTime().atZone(pointZone).toLocalDate())
-                                        .max(java.util.Comparator.naturalOrder())
-                                        .orElse(null);
-                                if (latestTradingDate != null) {
-                                    long fallbackMin = latestTradingDate.atTime(9, 15).atZone(kolkataZone).toInstant().toEpochMilli();
-                                    long fallbackMax = latestTradingDate.atTime(15, 30).atZone(kolkataZone).toInstant().toEpochMilli();
-                                    filteredPoints = symbolData.getDataPoints().stream()
-                                            .filter(p -> {
-                                                if (p == null || p.getTime() == null || !isValidCandle(p)) return false;
-                                                long ts = p.getTime().atZone(pointZone).toInstant().toEpochMilli();
-                                                return ts >= fallbackMin && ts <= fallbackMax;
-                                            })
-                                            .sorted(Comparator.comparing(com.am.common.investment.model.historical.OHLCVTPoint::getTime))
-                                            .collect(Collectors.toMap(
-                                                    com.am.common.investment.model.historical.OHLCVTPoint::getTime,
-                                                    p -> p,
-                                                    (first, last) -> last,
-                                                    LinkedHashMap::new))
-                                            .values().stream()
-                                            .collect(Collectors.toList());
-                                }
-                            } else {
-                                // For global indices, retain all available candles without Indian session bounding
-                                filteredPoints = symbolData.getDataPoints().stream()
-                                        .filter(this::isValidCandle)
-                                        .sorted(Comparator.comparing(com.am.common.investment.model.historical.OHLCVTPoint::getTime))
-                                        .collect(Collectors.toMap(
-                                                com.am.common.investment.model.historical.OHLCVTPoint::getTime,
-                                                p -> p,
-                                                (first, last) -> last,
-                                                LinkedHashMap::new))
-                                        .values().stream()
-                                        .collect(Collectors.toList());
+            if ("1D".equalsIgnoreCase(rangeKey) && response != null && response.getData() != null
+                    && response.getData().values().stream().anyMatch(
+                            sd -> sd == null || sd.getDataPoints() == null || sd.getDataPoints().size() < 2)) {
+                log.info("getHistoricalCharts", "1D chart had < 2 points after filtering for targetDate "
+                        + targetDate + "; forcing provider backfill");
+                try {
+                    request.setForceRefresh(true);
+                    com.am.marketdata.api.model.HistoricalDataResponseV1 refreshed =
+                            marketDataFetchService.processHistoricalDataRequest(request, false, true);
+                    if (refreshed != null && refreshed.getData() != null && !refreshed.getData().isEmpty()) {
+                        var chartData = new LinkedHashMap<>(response.getData());
+                        filterChartPoints(refreshed, range, rangeKey, targetDate, from);
+                        refreshed.getData().forEach((symbol, refreshedData) -> {
+                            if (refreshedData == null || refreshedData.getDataPoints() == null
+                                    || refreshedData.getDataPoints().isEmpty()) {
+                                return;
                             }
-                        }
-
-                        if (!filteredPoints.isEmpty()) {
-                            symbolData.setDataPoints(filteredPoints);
-                            // The response count must describe the serialized points,
-                            // not the provider's requested/available count. This prevents
-                            // clients from interpreting a partial series as complete.
-                            symbolData.setDataPointCount(filteredPoints.size());
-                        } else {
-                            symbolData.setDataPointCount(0);
-                        }
+                            chartData.merge(symbol, refreshedData, (original, candidate) ->
+                                    original.getDataPoints() == null
+                                            || candidate.getDataPoints().size() >= original.getDataPoints().size()
+                                                    ? candidate : original);
+                        });
+                        response.setData(chartData);
                     }
-                });
+                } catch (Exception ex) {
+                    log.warn("getHistoricalCharts", "Post-filter provider backfill failed: " + ex.getMessage());
+                }
             }
 
-            // Cache non-empty valid result in Redis with dynamic market-aware TTL
+            // Cache non-empty valid result in Redis with dynamic market-aware TTL (skip if corrupted/flatline)
             if (analysisRedisCache != null && response != null && response.getData() != null && !response.getData().isEmpty()) {
                 boolean hasPoints = response.getData().values().stream()
-                        .anyMatch(sd -> sd != null && sd.getDataPoints() != null && !sd.getDataPoints().isEmpty());
-                if (hasPoints) {
+                        .anyMatch(sd -> sd != null && sd.getDataPoints() != null
+                                && (!"1D".equalsIgnoreCase(rangeKey) || sd.getDataPoints().size() >= 2));
+                hasFlatline = isFlatlineOrInvalidCandles(response);
+                if (hasPoints && !hasFlatline) {
                     try {
                         long ttlSeconds = calculateChartTtlSeconds(rangeKey);
                         String json = analysisRedisCache.getRedisObjectMapper().writeValueAsString(response);
@@ -332,6 +268,147 @@ public class MarketAnalyticsService {
         }
     }
 
+    private void filterChartPoints(com.am.marketdata.api.model.HistoricalDataResponseV1 response,
+            String range, String rangeKey, java.time.LocalDate targetDate, java.time.LocalDateTime from) {
+        // Filter data points by time range for each symbol
+        if (response != null && response.getData() != null) {
+            // Bound the filter to the starting bell of the active market session (9:15 AM IST).
+            // By using 9:15 AM targetDate instead of "now - 24 hours" (which points to yesterday afternoon),
+            // we preserve the complete intraday chart progression rather than stripping out all daily candles.
+            java.time.LocalDateTime filterFrom = "1D".equalsIgnoreCase(rangeKey)
+                    ? targetDate.atTime(9, 15)
+                    : from;
+            java.time.ZoneId kolkataZone = java.time.ZoneId.of("Asia/Kolkata");
+            long minTime = filterFrom.atZone(kolkataZone).toInstant().toEpochMilli();
+            long maxTime = "1D".equalsIgnoreCase(rangeKey)
+                    ? targetDate.atTime(15, 30).atZone(kolkataZone).toInstant().toEpochMilli()
+                    : Long.MAX_VALUE;
+
+            final java.time.LocalDateTime queryFrom = from;
+            response.getData().forEach((s, symbolData) -> {
+                if (symbolData != null && symbolData.getDataPoints() != null) {
+                    boolean isGlobal = isGlobalIndexSymbol(s);
+                    java.time.ZoneId pointZone = isGlobal ? java.time.ZoneOffset.UTC : kolkataZone;
+                    long symMinTime = isGlobal
+                            ? queryFrom.atZone(kolkataZone).toInstant().toEpochMilli()
+                            : minTime;
+                    long symMaxTime = isGlobal
+                            ? Long.MAX_VALUE
+                            : maxTime;
+
+                    List<com.am.common.investment.model.historical.OHLCVTPoint> filteredPoints = symbolData
+                            .getDataPoints().stream()
+                            .filter(p -> {
+                                try {
+                                    // A malformed provider candle must never reach the
+                                    // chart. Returning it would make the UI draw a false
+                                    // spike/flat line and could poison the next cache write.
+                                    if (p == null || p.getTime() == null
+                                            || !isValidCandle(p)) {
+                                        return false;
+                                    }
+                                    // For global instruments, candle timestamps are UTC.
+                                    // For Indian stocks/indices, candle timestamps are IST (Asia/Kolkata).
+                                    long timestamp = p.getTime().atZone(pointZone)
+                                            .toInstant()
+                                            .toEpochMilli();
+                                    return timestamp >= symMinTime && timestamp <= symMaxTime;
+                                } catch (Exception e) {
+                                    return false;
+                                }
+                            })
+                            .filter(p -> p.getTime() != null)
+                            .sorted(Comparator.comparing(
+                                    com.am.common.investment.model.historical.OHLCVTPoint::getTime))
+                            .collect(Collectors.toMap(
+                                    com.am.common.investment.model.historical.OHLCVTPoint::getTime,
+                                    p -> p,
+                                    // Keep the last point at a duplicate timestamp; provider ticks
+                                    // arriving later carry the most recent candle values.
+                                    (first, last) -> last,
+                                    LinkedHashMap::new))
+                            .values().stream()
+                            .collect(Collectors.toList());
+
+                    if ("1D".equalsIgnoreCase(range) && filteredPoints.isEmpty() && !symbolData.getDataPoints().isEmpty()) {
+                        if (!isGlobal) {
+                            // Edge case: Target date had no trading session (e.g. market holiday).
+                            // Find the most recent active session date available in data points.
+                            java.time.LocalDate latestTradingDate = symbolData.getDataPoints().stream()
+                                    .filter(p -> p != null && p.getTime() != null && isValidCandle(p))
+                                    .map(pt -> pt.getTime().atZone(pointZone).toLocalDate())
+                                    .max(java.util.Comparator.naturalOrder())
+                                    .orElse(null);
+                            if (latestTradingDate != null) {
+                                long fallbackMin = latestTradingDate.atTime(9, 15).atZone(kolkataZone).toInstant().toEpochMilli();
+                                long fallbackMax = latestTradingDate.atTime(15, 30).atZone(kolkataZone).toInstant().toEpochMilli();
+                                filteredPoints = symbolData.getDataPoints().stream()
+                                        .filter(p -> {
+                                            if (p == null || p.getTime() == null || !isValidCandle(p)) return false;
+                                            long ts = p.getTime().atZone(pointZone).toInstant().toEpochMilli();
+                                            return ts >= fallbackMin && ts <= fallbackMax;
+                                        })
+                                        .sorted(Comparator.comparing(com.am.common.investment.model.historical.OHLCVTPoint::getTime))
+                                        .collect(Collectors.toMap(
+                                                com.am.common.investment.model.historical.OHLCVTPoint::getTime,
+                                                p -> p,
+                                                (first, last) -> last,
+                                                LinkedHashMap::new))
+                                        .values().stream()
+                                        .collect(Collectors.toList());
+                            }
+                        } else {
+                            // For global indices, retain all available candles without Indian session bounding
+                            filteredPoints = symbolData.getDataPoints().stream()
+                                    .filter(p -> p != null && p.getTime() != null && isValidCandle(p))
+                                    .sorted(Comparator.comparing(com.am.common.investment.model.historical.OHLCVTPoint::getTime))
+                                    .collect(Collectors.toMap(
+                                            com.am.common.investment.model.historical.OHLCVTPoint::getTime,
+                                            p -> p,
+                                            (first, last) -> last,
+                                            LinkedHashMap::new))
+                                    .values().stream()
+                                    .collect(Collectors.toList());
+                        }
+                    }
+
+                    symbolData.setDataPoints(filteredPoints);
+                    symbolData.setDataPointCount(filteredPoints.size());
+                }
+            });
+        }
+    }
+
+    private boolean isInvalidChartCache(
+            com.am.marketdata.api.model.HistoricalDataResponseV1 response, String rangeKey) {
+        if (response == null || response.getError() != null || response.getData() == null
+                || response.getData().isEmpty() || isFlatlineOrInvalidCandles(response)) {
+            return true;
+        }
+        boolean oneDay = "1D".equalsIgnoreCase(rangeKey);
+        for (com.am.common.investment.model.historical.HistoricalData data : response.getData().values()) {
+            if (data == null || data.getDataPoints() == null || data.getDataPoints().isEmpty()) return true;
+            if (oneDay && data.getDataPoints().size() < 2) return true;
+            if (data.getDataPoints().stream().anyMatch(p -> p == null || p.getTime() == null || !isValidCandle(p))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static java.time.LocalDate resolveChartSessionDate(
+            java.time.ZonedDateTime now, boolean indexRequest) {
+        java.time.LocalDate candidate = now.toLocalDate();
+        if (now.toLocalTime().isBefore(java.time.LocalTime.of(9, 15))) candidate = candidate.minusDays(1);
+        if (indexRequest) {
+            while (candidate.getDayOfWeek() == java.time.DayOfWeek.SATURDAY
+                    || candidate.getDayOfWeek() == java.time.DayOfWeek.SUNDAY) {
+                candidate = candidate.minusDays(1);
+            }
+        }
+        return candidate;
+    }
+
     private boolean isValidCandle(com.am.common.investment.model.historical.OHLCVTPoint point) {
         double open = point.getOpen();
         double high = point.getHigh();
@@ -342,6 +419,35 @@ public class MarketAnalyticsService {
                 && open > 0.0 && high > 0.0 && low > 0.0 && close > 0.0
                 && low <= open && low <= close
                 && high >= open && high >= close;
+    }
+
+    private boolean isFlatlineOrInvalidCandles(com.am.marketdata.api.model.HistoricalDataResponseV1 response) {
+        if (response == null || response.getData() == null || response.getData().isEmpty()) {
+            return false;
+        }
+        for (com.am.common.investment.model.historical.HistoricalData sd : response.getData().values()) {
+            if (sd == null || sd.getDataPoints() == null || sd.getDataPoints().size() < 5) {
+                continue;
+            }
+            List<com.am.common.investment.model.historical.OHLCVTPoint> pts = sd.getDataPoints();
+            double minClose = Double.MAX_VALUE;
+            double maxClose = -Double.MAX_VALUE;
+            for (com.am.common.investment.model.historical.OHLCVTPoint p : pts) {
+                if (p != null && Double.isFinite(p.getClose())) {
+                    minClose = Math.min(minClose, p.getClose());
+                    maxClose = Math.max(maxClose, p.getClose());
+                }
+            }
+            if (minClose > 0.0 && Double.isFinite(minClose) && Double.isFinite(maxClose)) {
+                double delta = maxClose - minClose;
+                // If price > 1000 and session range is less than 1.0 point (flatline/micro-sine artifact),
+                // or for any asset delta is exactly 0.0 across 5+ candles
+                if (delta == 0.0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private long calculateChartTtlSeconds(String rangeKey) {

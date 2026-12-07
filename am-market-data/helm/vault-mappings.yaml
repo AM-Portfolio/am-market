@@ -10,6 +10,7 @@ vault:
         REDIS_PASSWORD_INTERNAL: "password"
         REDIS_PORT: "port"
         SPRING_DATA_REDIS_HOST: "host"
+        SPRING_DATA_REDIS_USERNAME: "username"
         SPRING_DATA_REDIS_PASSWORD: "password"
         SPRING_DATA_REDIS_PORT: "port"
     influxdb:

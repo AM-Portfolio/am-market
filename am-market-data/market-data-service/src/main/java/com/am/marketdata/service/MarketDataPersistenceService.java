@@ -24,6 +24,8 @@ import org.springframework.stereotype.Service;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZoneId;
 import java.time.Instant;
 import java.time.format.DateTimeFormatter;
 import java.util.Collections;
@@ -43,6 +45,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 public class MarketDataPersistenceService implements com.am.marketdata.common.service.MarketDataIngestionService {
+
+    private static final ZoneId MARKET_ZONE = ZoneId.of("Asia/Kolkata");
 
     private final HistoricalDataService historicalDataService;
     private final MarketDataCacheService marketDataCacheService;
@@ -329,7 +333,7 @@ public class MarketDataPersistenceService implements com.am.marketdata.common.se
                     .index(symbol)
                     .indexSymbol(symbol)
                     .marketData(marketData)
-                    .timestamp(LocalDateTime.now(ZoneId.of("Asia/Kolkata")))
+                    .timestamp(LocalDateTime.now(ZoneOffset.UTC))
                     .build();
 
             marketIndexIndicesService.save(indexData);
@@ -647,11 +651,11 @@ public class MarketDataPersistenceService implements com.am.marketdata.common.se
 
             // Get historical data from database using HistoricalDataService
             // Convert LocalDate to Instant at the start of the day in UTC
-            Instant fromInstant = from.atStartOfDay(ZoneId.systemDefault()).toInstant();
+            Instant fromInstant = from.atStartOfDay(MARKET_ZONE).toInstant();
             // For 'to' date, we want to include the entire day, so we move to the start of
             // the next day
             // This also prevents "empty range" errors in InfluxDB if from == to
-            Instant toInstant = to.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant();
+            Instant toInstant = to.plusDays(1).atStartOfDay(MARKET_ZONE).toInstant();
 
             // Handle Optional return type
             HistoricalData historicalData = historicalDataService.getHistoricalData(
@@ -679,8 +683,8 @@ public class MarketDataPersistenceService implements com.am.marketdata.common.se
         try {
             LocalDate from = LocalDate.parse(fromDate, DateTimeFormatter.ISO_LOCAL_DATE);
             LocalDate to = LocalDate.parse(toDate, DateTimeFormatter.ISO_LOCAL_DATE);
-            Instant fromInstant = from.atStartOfDay(ZoneId.systemDefault()).toInstant();
-            Instant toInstant = to.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant();
+            Instant fromInstant = from.atStartOfDay(MARKET_ZONE).toInstant();
+            Instant toInstant = to.plusDays(1).atStartOfDay(MARKET_ZONE).toInstant();
 
             Map<String, String> originalByCleanSymbol = new HashMap<>();
             for (String symbol : symbols) {
@@ -818,11 +822,11 @@ public class MarketDataPersistenceService implements com.am.marketdata.common.se
         java.time.LocalDateTime firstPointTime = points.get(0).getTime();
         java.time.LocalDateTime lastPointTime = points.get(points.size() - 1).getTime();
 
-        long dataStartMs = firstPointTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-        long dataEndMs = lastPointTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        long dataStartMs = firstPointTime.atZone(MARKET_ZONE).toInstant().toEpochMilli();
+        long dataEndMs = lastPointTime.atZone(MARKET_ZONE).toInstant().toEpochMilli();
 
-        long requiredStartMs = requiredStart.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
-        long requiredEndMs = requiredEnd.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+        long requiredStartMs = requiredStart.atStartOfDay(MARKET_ZONE).toInstant().toEpochMilli();
+        long requiredEndMs = requiredEnd.atStartOfDay(MARKET_ZONE).toInstant().toEpochMilli();
 
         long toleranceMs = 7L * 24 * 60 * 60 * 1000; // 7 days tolerance for holidays/weekends
 
