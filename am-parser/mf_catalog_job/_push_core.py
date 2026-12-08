@@ -123,7 +123,7 @@ def split_sql(sql: str) -> list[str]:
     return parts
 
 
-def upsert_chunks(cur, pg, table: str, cols: list[str], data: list[tuple], conflict_sql: str) -> None:
+def upsert_chunks(cur, table: str, cols: list[str], data: list[tuple], conflict_sql: str) -> None:
     from psycopg2.extras import execute_batch
 
     col_list = ", ".join(cols)
@@ -133,7 +133,6 @@ def upsert_chunks(cur, pg, table: str, cols: list[str], data: list[tuple], confl
     for i in range(0, total, CHUNK):
         batch = data[i : i + CHUNK]
         execute_batch(cur, sql, batch, page_size=min(CHUNK, 50))
-        pg.commit()
         done = min(i + len(batch), total)
         print(f"  {table}: {done}/{total}", flush=True)
 
@@ -218,51 +217,51 @@ def main() -> int:
     cur.execute("SET statement_timeout = '180s'")
     sq = sqlite3.connect(SQLITE)
     sq.row_factory = sqlite3.Row
-    for table in CORE:
-        print(f"read {table}…", flush=True)
-        rows = sq.execute(f"SELECT * FROM {table}").fetchall()
-        if not rows:
-            print(f"{table}: 0", flush=True)
-            continue
-        cols = list(rows[0].keys())
-        if table == "mf_scheme":
-            updates = ", ".join(f"{c}=EXCLUDED.{c}" for c in cols if c != "scheme_code")
-            conflict = f"ON CONFLICT (scheme_code) DO UPDATE SET {updates}"
-        else:
-            updates = ", ".join(
-                f"{c}=EXCLUDED.{c}" for c in cols if c not in ("scheme_code", "nav_date")
-            )
-            conflict = f"ON CONFLICT (scheme_code, nav_date) DO UPDATE SET {updates}"
-        data = [tuple(r[c] for c in cols) for r in rows]
-        print(f"upsert {table} n={len(data)} chunk={CHUNK}…", flush=True)
-        upsert_chunks(cur, pg, table, cols, data, conflict)
-        print(f"{table}: upserted {len(data)}", flush=True)
+    # Publish schemes, NAV history, and optional enrichment together.
+    with pg:
+        for table in CORE:
+            print(f"read {table}…", flush=True)
+            rows = sq.execute(f"SELECT * FROM {table}").fetchall()
+            if not rows:
+                raise RuntimeError(f"Catalog refresh contains no rows for {table}")
+            cols = list(rows[0].keys())
+            if table == "mf_scheme":
+                updates = ", ".join(f"{c}=EXCLUDED.{c}" for c in cols if c != "scheme_code")
+                conflict = f"ON CONFLICT (scheme_code) DO UPDATE SET {updates}"
+            else:
+                updates = ", ".join(
+                    f"{c}=EXCLUDED.{c}" for c in cols if c not in ("scheme_code", "nav_date")
+                )
+                conflict = f"ON CONFLICT (scheme_code, nav_date) DO UPDATE SET {updates}"
+            data = [tuple(r[c] for c in cols) for r in rows]
+            print(f"upsert {table} n={len(data)} chunk={CHUNK}…", flush=True)
+            upsert_chunks(cur, table, cols, data, conflict)
+            print(f"{table}: upserted {len(data)}", flush=True)
 
-    try:
-        erows = sq.execute("SELECT * FROM mf_scheme_enrichment").fetchall()
-    except sqlite3.OperationalError:
-        erows = []
-    if erows:
-        # Ensure enrichment table exists without full migrate
-        cur.execute(
-            """CREATE TABLE IF NOT EXISTS mf_scheme_enrichment (
-                 isin VARCHAR(16) PRIMARY KEY,
-                 aum DOUBLE PRECISION,
-                 expense_ratio DOUBLE PRECISION,
-                 riskometer VARCHAR(64),
-                 sebi_category VARCHAR(128),
-                 sebi_sub_category VARCHAR(128),
-                 source VARCHAR(64),
-                 updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-               )"""
-        )
-        pg.commit()
-        cols = list(erows[0].keys())
-        updates = ", ".join(f"{c}=EXCLUDED.{c}" for c in cols if c != "isin")
-        conflict = f"ON CONFLICT (isin) DO UPDATE SET {updates}"
-        data = [tuple(r[c] for c in cols) for r in erows]
-        print(f"upsert mf_scheme_enrichment n={len(data)}…", flush=True)
-        upsert_chunks(cur, pg, "mf_scheme_enrichment", cols, data, conflict)
+        try:
+            erows = sq.execute("SELECT * FROM mf_scheme_enrichment").fetchall()
+        except sqlite3.OperationalError:
+            erows = []
+        if erows:
+            # Ensure enrichment table exists without full migrate
+            cur.execute(
+                """CREATE TABLE IF NOT EXISTS mf_scheme_enrichment (
+                     isin VARCHAR(16) PRIMARY KEY,
+                     aum DOUBLE PRECISION,
+                     expense_ratio DOUBLE PRECISION,
+                     riskometer VARCHAR(64),
+                     sebi_category VARCHAR(128),
+                     sebi_sub_category VARCHAR(128),
+                     source VARCHAR(64),
+                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                   )"""
+            )
+            cols = list(erows[0].keys())
+            updates = ", ".join(f"{c}=EXCLUDED.{c}" for c in cols if c != "isin")
+            conflict = f"ON CONFLICT (isin) DO UPDATE SET {updates}"
+            data = [tuple(r[c] for c in cols) for r in erows]
+            print(f"upsert mf_scheme_enrichment n={len(data)}…", flush=True)
+            upsert_chunks(cur, "mf_scheme_enrichment", cols, data, conflict)
 
     cur.execute(f"SELECT COUNT(*), COUNT(DISTINCT isin) FROM {schema}.mf_scheme")
     print("mf_scheme counts =>", cur.fetchone(), flush=True)

@@ -218,20 +218,18 @@ def test_daily_job_fail_on_stale_and_empty_metrics(
     monkeypatch.setattr(daily_job, "MASTERS_DIR", tmp_path / "masters")
     monkeypatch.setattr(daily_job, "METRICS", metrics_path)
     monkeypatch.setattr(daily_job, "ALERT_LOG", data / "alerts.jsonl")
-    monkeypatch.setattr(
-        daily_job,
-        "run_py",
-        lambda *a, **k: 0,
-    )
+    calls = []
+    monkeypatch.setattr(daily_job, "run_py", lambda script, *a, **k: calls.append(script) or 0)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["daily_job.py", "--skip-download", "--skip-push", "--fail-on-stale"],
+        ["daily_job.py", "--skip-download", "--fail-on-stale"],
     )
     # ingest is still invoked unless we also skip it — daily_job always ingests.
     # Force ingest path to no-op via run_py returning 0 for all scripts.
     rc = daily_job.main()
     assert rc == 1  # NAV_STALE with --fail-on-stale
+    assert calls == [daily_job.INGEST]
 
 
 def test_daily_job_ok_when_fresh_metrics(
@@ -252,13 +250,15 @@ def test_daily_job_ok_when_fresh_metrics(
     monkeypatch.setattr(daily_job, "MASTERS_DIR", tmp_path / "masters")
     monkeypatch.setattr(daily_job, "METRICS", metrics_path)
     monkeypatch.setattr(daily_job, "ALERT_LOG", data / "alerts.jsonl")
-    monkeypatch.setattr(daily_job, "run_py", lambda *a, **k: 0)
+    calls = []
+    monkeypatch.setattr(daily_job, "run_py", lambda script, *a, **k: calls.append(script) or 0)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["daily_job.py", "--skip-download", "--skip-push", "--fail-on-stale"],
+        ["daily_job.py", "--skip-download", "--fail-on-stale"],
     )
     assert daily_job.main() == 0
+    assert calls == [daily_job.INGEST, daily_job.PUSH, daily_job.RETURNS]
 
 
 def test_require_jdbc_fails_closed_without_secrets(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -12,6 +12,7 @@ import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Optional
+from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent
 # Optional local dotenv (CronJob uses Vault env; no mf_service under am-parser).
 ENV = ROOT / "data" / ".env"

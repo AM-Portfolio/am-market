@@ -83,19 +83,6 @@ def main() -> int:
         print("INGEST failed", rc, flush=True)
         return rc
 
-    if not args.skip_push:
-        rc = run_py(PUSH, cwd=ROOT)
-        if rc != 0:
-            print("PUSH failed", rc, flush=True)
-            return rc
-
-    # Denorm 1M/3M/1Y/3Y/5Y on Postgres after push (null when history is thin).
-    if not args.skip_push and not args.skip_returns:
-        rc = run_py(RETURNS, cwd=ROOT)
-        if rc != 0:
-            print("RETURNS failed", rc, flush=True)
-            return rc
-
     metrics = json.loads(METRICS.read_text(encoding="utf-8")) if METRICS.exists() else {}
     alerts: list[dict] = []
     lag = nav_lag_days(metrics.get("max_nav_date"))
@@ -139,6 +126,20 @@ def main() -> int:
         return 1
     if args.fail_on_stale and any(a["code"] == "NAV_STALE" for a in alerts):
         return 1
+    if not args.skip_push:
+        rc = run_py(PUSH, cwd=ROOT)
+        if rc != 0:
+            print("PUSH failed", rc, flush=True)
+            return rc
+
+    # Denorm 1M/3M/1Y/3Y/5Y on Postgres after push (null when history is thin).
+    if not args.skip_push and not args.skip_returns:
+        rc = run_py(RETURNS, cwd=ROOT)
+        if rc != 0:
+            print("RETURNS failed", rc, flush=True)
+            return rc
+
+    print("CATALOG_REFRESH complete", flush=True)
     return 0
 
 
