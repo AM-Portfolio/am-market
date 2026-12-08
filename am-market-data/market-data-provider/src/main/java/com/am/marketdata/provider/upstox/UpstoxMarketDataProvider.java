@@ -307,6 +307,11 @@ public class UpstoxMarketDataProvider implements MarketDataProvider {
                     }
                 }
 
+                if (timeFrame == TimeFrame.FIVE_MINUTE) {
+                    fetchLatestFiveMinuteBars(batchKeys, context, result);
+                    continue;
+                }
+
                 OHLCResponse response = null;
 
                 // Try SDK Service first
@@ -407,6 +412,39 @@ public class UpstoxMarketDataProvider implements MarketDataProvider {
         }
     }
 
+    private void fetchLatestFiveMinuteBars(List<String> keys,
+            com.am.marketdata.provider.common.InstrumentContext context, Map<String, OHLCQuote> result) {
+        var marketZone = java.time.ZoneId.of("Asia/Kolkata");
+        var session = java.time.LocalDate.now(marketZone);
+        while (session.getDayOfWeek() == java.time.DayOfWeek.SATURDAY
+                || session.getDayOfWeek() == java.time.DayOfWeek.SUNDAY) {
+            session = session.minusDays(1);
+        }
+        var date = Date.from(session.atTime(12, 0).atZone(marketZone).toInstant());
+        for (String key : keys) {
+            String symbol = context.getSymbol(key);
+            if (symbol == null || symbol.isBlank()) {
+                continue;
+            }
+            HistoricalData history = getHistoricalData(key, date, date, TimeFrame.FIVE_MINUTE, false, Map.of());
+            if (history == null || history.getDataPoints() == null || history.getDataPoints().isEmpty()) {
+                continue;
+            }
+            OHLCVTPoint bar = history.getDataPoints().get(history.getDataPoints().size() - 1);
+            if (bar.getTime() == null || !Double.isFinite(bar.getClose()) || bar.getClose() <= 0) {
+                continue;
+            }
+            result.put(symbol, OHLCQuote.builder()
+                    .lastPrice(bar.getClose())
+                    .ohlc(OHLCQuote.OHLC.builder()
+                            .open(bar.getOpen()).high(bar.getHigh()).low(bar.getLow()).close(bar.getClose())
+                            .build())
+                    .volume(bar.getVolume())
+                    .barTime(bar.getTime())
+                    .build());
+        }
+    }
+
     private QuoteDepth toProviderNeutralDepth(
             com.am.marketdata.provider.upstox.model.common.MarketDepth providerDepth) {
         if (providerDepth == null) {
@@ -483,22 +521,24 @@ public class UpstoxMarketDataProvider implements MarketDataProvider {
                     "Triggering background async backfill for {} symbols without blocking HTTP response",
                     symbolsNeedingPrevClose.size());
 
+            final List<String> snapshotSymbols = new ArrayList<>(symbolsNeedingPrevClose);
             java.util.concurrent.CompletableFuture.runAsync(() -> {
                 try {
+                    Set<String> resolvedSymbols = new HashSet<>();
                     // 1. Try to load previousClose from local database in batch via EquityLatestPriceService (-5d window)
                     try {
                         com.am.common.investment.service.EquityLatestPriceService equityLatestPriceService =
                                 com.am.marketdata.common.util.ApplicationContextProvider.getBean(com.am.common.investment.service.EquityLatestPriceService.class);
                         if (equityLatestPriceService != null) {
                             List<com.am.common.investment.model.equity.EquityPrice> dbPrices =
-                                    equityLatestPriceService.getLatestPricesByTradingSymbols(symbolsNeedingPrevClose);
+                                    equityLatestPriceService.getLatestPricesByTradingSymbols(snapshotSymbols);
                             if (dbPrices != null) {
                                 for (com.am.common.investment.model.equity.EquityPrice dbPrice : dbPrices) {
                                     if (dbPrice.getPreviousClose() != null && dbPrice.getPreviousClose() > 0) {
                                         String symbol = dbPrice.getSymbol();
-                                        if (result.containsKey(symbol)) {
-                                            result.get(symbol).setPreviousClose(dbPrice.getPreviousClose());
-                                            log.debug("backfillPreviousClose", "Loaded previousClose from DB for " + symbol + ": " + dbPrice.getPreviousClose());
+                                        if (snapshotSymbols.contains(symbol)) {
+                                            resolvedSymbols.add(symbol);
+                                            log.debug("backfillPreviousClose", "Verified DB previousClose for " + symbol + ": " + dbPrice.getPreviousClose());
                                         }
                                     }
                                 }
@@ -509,9 +549,8 @@ public class UpstoxMarketDataProvider implements MarketDataProvider {
                     }
 
                     // 2. Filter remaining symbols that still have previousClose == 0.0 for API fallback
-                    List<String> remainingSymbols = result.entrySet().stream()
-                            .filter(e -> e.getValue().getPreviousClose() == 0.0)
-                            .map(Map.Entry::getKey)
+                    List<String> remainingSymbols = snapshotSymbols.stream()
+                            .filter(s -> !resolvedSymbols.contains(s))
                             .collect(Collectors.toList());
 
                     if (remainingSymbols.isEmpty()) {
@@ -611,7 +650,6 @@ public class UpstoxMarketDataProvider implements MarketDataProvider {
                                     }
 
                                     if (prevClose > 0) {
-                                        result.get(symbol).setPreviousClose(prevClose);
                                         log.info("backfillPreviousClose",
                                                 "Backfilled previousClose for {}: {}", symbol, prevClose);
                                     } else {
