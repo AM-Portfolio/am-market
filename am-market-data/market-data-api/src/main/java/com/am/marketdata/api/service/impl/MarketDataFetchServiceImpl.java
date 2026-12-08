@@ -179,15 +179,14 @@ public class MarketDataFetchServiceImpl implements MarketDataFetchService {
     private void removeStaleMarketDepth(Map<String, OHLCQuote> quotes) {
         quotes.forEach((symbol, quote) -> {
             if (quote == null || quote.getMarketDepth() == null) return;
-            long ageMillis = quote.getQuoteTimestamp() == null
-                    ? Long.MAX_VALUE
-                    : System.currentTimeMillis() - quote.getQuoteTimestamp().toEpochMilli();
-            boolean freshTimestamp = MarketDepthFreshness.isFresh(quote.getQuoteTimestamp(),
+            java.time.Instant depthTime = quote.getMarketDepthTimestamp();
+            boolean fresh = MarketDepthFreshness.isFresh(
+                    depthTime != null ? depthTime : quote.getQuoteTimestamp(),
                     java.util.concurrent.TimeUnit.SECONDS.toMillis(marketDepthMaxAgeSeconds));
-            // A closed session may still return a fresh exchange snapshot. Keep it when its
-            // provider timestamp is recent, and omit it once that snapshot ages out.
-            if (!freshTimestamp || marketDepthMaxAgeSeconds <= 0) {
+            quote.setMarketDepthLive(fresh);
+            if (depthTime == null && !fresh) {
                 quote.setMarketDepth(null);
+                quote.setMarketDepthLive(null);
             }
         });
     }
@@ -319,7 +318,9 @@ public class MarketDataFetchServiceImpl implements MarketDataFetchService {
 
                 Map<String, Object> queryParams = additionalParams == null ? Collections.emptyMap() : additionalParams;
 
-                Set<String> resolvedSymbols = instrumentUtils.resolveSymbols(new ArrayList<>(symbols), fetchIndexStocks);
+                Set<String> resolvedSymbols = (additionalParams != null && Boolean.TRUE.equals(additionalParams.get("alreadyResolved")))
+                        ? new LinkedHashSet<>(symbols)
+                        : instrumentUtils.resolveSymbols(new ArrayList<>(symbols), fetchIndexStocks);
                 // Fixed SLF4J pattern: removed redundant methodName param
                 log.info("Resolved {} symbols from {} input symbols", resolvedSymbols.size(), symbols.size());
 
@@ -867,6 +868,7 @@ public class MarketDataFetchServiceImpl implements MarketDataFetchService {
 
         if (ohlcData != null) {
             ohlcData = new HashMap<>(ohlcData);
+            removeStaleMarketDepth(ohlcData);
             instrumentUtils.aliasQuotesUnderOriginalIsins(requested, ohlcData);
 
             // EXCHANGE-AWARE KEY SANITIZATION: Ensure the final map contains ONLY the exact symbol keys requested by the caller.

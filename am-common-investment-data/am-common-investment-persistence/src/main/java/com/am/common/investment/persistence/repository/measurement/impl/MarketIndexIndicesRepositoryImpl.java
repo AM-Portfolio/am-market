@@ -186,6 +186,7 @@ public class MarketIndexIndicesRepositoryImpl implements MarketIndexIndicesRepos
             "|> range(start: %s, stop: %s) " +
             "|> filter(fn: (r) => r._measurement == \"%s\") " +
             "|> filter(fn: (r) => %s) " +
+            "|> aggregateWindow(every: 1d, fn: last, createEmpty: false) " +
             "|> pivot(rowKey: [\"_time\"], " +
             "        columnKey: [\"_field\"], " +
             "        valueColumn: \"_value\") " +
@@ -216,6 +217,7 @@ public class MarketIndexIndicesRepositoryImpl implements MarketIndexIndicesRepos
             "|> range(start: -30d) " +
             "|> filter(fn: (r) => r._measurement == \"%s\") " +
             "|> filter(fn: (r) => %s) " +
+            "|> aggregateWindow(every: 1d, fn: last, createEmpty: false) " +
             "|> pivot(rowKey: [\"_time\"], " +
             "        columnKey: [\"_field\"], " +
             "        valueColumn: \"_value\") " +

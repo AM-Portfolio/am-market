@@ -348,6 +348,18 @@ public class AnalysisService {
 
     public com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse getHistoricalPerformance(
             String symbol, int years, boolean detailed, boolean bypassCache) {
+        return getHistoricalPerformance(symbol, years, detailed, bypassCache, 0);
+    }
+
+    public com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse getMonthlyPerformance(
+            String symbol, int years, boolean detailed) {
+        // Bound the monthly response's database wait while preserving its cache and
+        // provider fallback. Other historical consumers retain their existing budget.
+        return getHistoricalPerformance(symbol, years, detailed, false, 2_000);
+    }
+
+    private com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse getHistoricalPerformance(
+            String symbol, int years, boolean detailed, boolean bypassCache, long databaseBudgetMs) {
 
         // Validate years
         if (years <= 0)
@@ -380,7 +392,10 @@ public class AnalysisService {
         boolean isIndexSymbol = marketDataService.isIndexSymbol(symbol);
         log.info("Historical performance source routing: symbol={}, isIndexSymbol={}", symbol, isIndexSymbol);
 
-        HistoricalData data = marketDataService.getHistoricalData(symbol,
+        HistoricalData data = databaseBudgetMs > 0
+                ? marketDataService.getHistoricalData(symbol, java.sql.Date.valueOf(fetchFrom),
+                        java.sql.Date.valueOf(to), TimeFrame.DAY, true, null, null, isIndexSymbol, databaseBudgetMs)
+                : marketDataService.getHistoricalData(symbol,
                 java.sql.Date.valueOf(fetchFrom),
                 java.sql.Date.valueOf(to),
                 TimeFrame.DAY,
@@ -949,12 +964,31 @@ public class AnalysisService {
         Map<Integer, Map<Integer, List<com.am.marketdata.common.model.analysis.IndexPerformance>>> aggregateMap = new TreeMap<>(
                 Collections.reverseOrder());
 
-        // 3. Iterate and Fetch
-        for (String index : indices) {
-            // Re-use existing method
+        // 3. Fetch all indices in parallel (bounded pool) and merge sequentially
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(
+                Math.min(8, Math.max(1, indices.size())));
+        List<java.util.concurrent.CompletableFuture<Map.Entry<String, com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse>>> futures;
+        try {
+            futures = indices.stream()
+                    .map(index -> java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+                        try {
+                            return Map.entry(index, getHistoricalPerformance(index, years, false, bypassCache));
+                        } catch (Exception e) {
+                            log.error("Error fetching historical performance for index: {}", index, e);
+                            return Map.entry(index, (com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse) null);
+                        }
+                    }, pool))
+                    .toList();
+            java.util.concurrent.CompletableFuture.allOf(futures.toArray(new java.util.concurrent.CompletableFuture[0])).join();
+        } finally {
+            pool.shutdown();
+        }
+
+        for (java.util.concurrent.CompletableFuture<Map.Entry<String, com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse>> future : futures) {
             try {
-                com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse response = getHistoricalPerformance(
-                        index, years, false, bypassCache);
+                Map.Entry<String, com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse> pair = future.join();
+                String index = pair.getKey();
+                com.am.marketdata.common.model.analysis.HistoricalPerformanceResponse response = pair.getValue();
 
                 if (response != null && response.getYearlyPerformance() != null) {
                     for (com.am.marketdata.common.model.analysis.YearlyPerformance yp : response
@@ -985,7 +1019,7 @@ public class AnalysisService {
                     }
                 }
             } catch (Exception e) {
-                log.error("Error fetching historical performance for index: {}", index, e);
+                log.error("Error merging historical performance future", e);
             }
         }
 
