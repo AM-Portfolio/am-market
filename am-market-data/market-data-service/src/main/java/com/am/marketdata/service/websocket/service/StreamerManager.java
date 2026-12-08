@@ -343,8 +343,6 @@ public class StreamerManager implements StreamerListener {
                             .previousClose(prevClose > 0.0 ? prevClose : null)
                             .change(change)
                             .changePercent(changePercent)
-                                .marketDepth(quote.getMarketDepth())
-                                .marketDepthTimestamp(quote.getMarketDepthTimestamp())
                             .build());
                 }
             }
@@ -706,8 +704,6 @@ public class StreamerManager implements StreamerListener {
                                 .previousClose(prevClose)
                                 .change(change)
                                 .changePercent(changePercent)
-                                .marketDepth(quote.getMarketDepth())
-                                .marketDepthTimestamp(quote.getMarketDepthTimestamp())
                                 .build();
                         quotes.put(symbol, changeObj);
                     }
