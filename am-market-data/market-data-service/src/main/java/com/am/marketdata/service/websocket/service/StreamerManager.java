@@ -51,9 +51,6 @@ public class StreamerManager implements StreamerListener {
 
     private final MarketDataStreamer streamer;
     private final MarketDataPersistenceService persistenceService;
-
-    @org.springframework.beans.factory.annotation.Autowired
-    private com.am.marketdata.service.StockDepthCheckpointService depthCheckpoints;
     private final MarketDataProcessor processor;
     private final SymbolOrchestratorService symbolService;
     private final MarketDataPublisher publisher; // For WebSocket broadcasting
@@ -627,8 +624,6 @@ public class StreamerManager implements StreamerListener {
                     String symbol = entry.getKey();
                     OHLCQuote quote = entry.getValue();
                     if (quote != null) {
-                        if (depthCheckpoints != null) depthCheckpoints.capture(symbol, quote);
-
                         // ---------------------------------------------------------
                         // GLOBAL INDEX ROUTING
                         // If the instrument key is a GLOBAL_* key (from Upstox Global
