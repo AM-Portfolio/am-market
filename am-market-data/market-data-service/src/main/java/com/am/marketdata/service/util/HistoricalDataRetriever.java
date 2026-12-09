@@ -264,8 +264,10 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
         String fromDateStr = dateFormat.format(fromDate);
         String toDateStr = dateFormat.format(toDate);
 
-        Map<String, HistoricalData> batchData = persistenceService.getHistoricalDataBatch(
-                new ArrayList<>(remainingSymbols), interval, fromDateStr, toDateStr, isIndexSymbol);
+        List<String> requested = new ArrayList<>(remainingSymbols);
+        Map<String, HistoricalData> batchData = databaseBudgetMs > 0
+                ? queryWithinBudget(requested, fromDateStr, toDateStr)
+                : persistenceService.getHistoricalDataBatch(requested, interval, fromDateStr, toDateStr, isIndexSymbol);
         if (batchData == null || batchData.isEmpty()) {
             log.info("[DATABASE] No historical rows returned for requested batch");
             return result;
@@ -485,6 +487,42 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
     /**
      * Builder for HistoricalDataRetriever
      */
+    // No queue: if timed-out Influx calls are still unwinding, subsequent requests
+    // go straight to the existing provider fallback instead of piling up DB work.
+    private static final java.util.concurrent.ExecutorService BUDGETED_DATABASE =
+            new java.util.concurrent.ThreadPoolExecutor(2, 2, 0, java.util.concurrent.TimeUnit.MILLISECONDS,
+                    new java.util.concurrent.SynchronousQueue<>(), task -> {
+                        Thread thread = new Thread(task, "historical-budgeted-database");
+                        thread.setDaemon(true);
+                        return thread;
+                    });
+    private long databaseBudgetMs;
+
+    private Map<String, HistoricalData> queryWithinBudget(List<String> symbols, String from, String to) {
+        java.util.concurrent.Future<Map<String, HistoricalData>> query;
+        try {
+            query = BUDGETED_DATABASE.submit(() ->
+                    persistenceService.getHistoricalDataBatch(symbols, interval, from, to, isIndexSymbol));
+        } catch (java.util.concurrent.RejectedExecutionException e) {
+            log.warn("[DATABASE] Budgeted historical workers busy; using fallback");
+            return Collections.emptyMap();
+        }
+        try {
+            return query.get(databaseBudgetMs, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException e) {
+            query.cancel(true);
+            log.warn("[DATABASE] Historical lookup exceeded {}ms; using fallback", databaseBudgetMs);
+            return Collections.emptyMap();
+        } catch (InterruptedException e) {
+            query.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Historical request interrupted", e);
+        } catch (java.util.concurrent.ExecutionException e) {
+            log.warn("[DATABASE] Budgeted historical lookup failed; using fallback", e.getCause());
+            return Collections.emptyMap();
+        }
+    }
+
     public static class Builder extends AbstractBuilder<String, HistoricalData, Builder, HistoricalDataRetriever> {
         private Date fromDate;
         private Date toDate;
@@ -492,6 +530,12 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
         private boolean continuous;
         private Map<String, Object> additionalParams;
         private boolean isIndexSymbol;
+        private long databaseBudgetMs;
+
+        public Builder databaseBudgetMs(long databaseBudgetMs) {
+            this.databaseBudgetMs = databaseBudgetMs;
+            return this;
+        }
         private com.am.marketdata.service.kafka.producer.MarketDataProducer producer;
 
         public Builder producer(com.am.marketdata.service.kafka.producer.MarketDataProducer producer) {
@@ -552,7 +596,7 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
             // throw new IllegalStateException("MarketDataProducer must be provided");
             // }
 
-            return new HistoricalDataRetriever(
+            HistoricalDataRetriever retriever = new HistoricalDataRetriever(
                     persistenceService,
                     providerFactory,
                     retrievalOrder,
@@ -565,6 +609,8 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
                     targetProviderName,
                     isIndexSymbol,
                     producer);
+            retriever.databaseBudgetMs = databaseBudgetMs;
+            return retriever;
         }
     }
 
