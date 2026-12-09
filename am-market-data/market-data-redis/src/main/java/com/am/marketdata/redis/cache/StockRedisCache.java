@@ -97,11 +97,12 @@ public class StockRedisCache {
         int chunkSize = intradayBatchChunkSize > 0 ? intradayBatchChunkSize : 50;
 
         try {
+            boolean complete = true;
             // Divide the total symbol list into micro-chunks (e.g., 50 items per pipeline flush)
             for (int i = 0; i < stockBarsList.size(); i += chunkSize) {
                 List<StockBars> chunk = stockBarsList.subList(i, Math.min(i + chunkSize, stockBarsList.size()));
 
-                redisTemplate.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
+                List<Object> replies = redisTemplate.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
                     for (StockBars stockBars : chunk) {
                         String symbol = stockBars.getSymbol();
                         String interval = stockBars.getInterval();
@@ -127,9 +128,14 @@ public class StockRedisCache {
                     }
                     return null;
                 });
+                // A disabled Redis guard or a skipped command can yield fewer replies
+                // without throwing. Only report a complete refill when every bar was accepted.
+                if (replies == null || replies.size() != chunk.size() || replies.contains(Boolean.FALSE)) {
+                    complete = false;
+                }
             }
             
-            return true;
+            return complete;
         } catch (Exception e) {
             log.error("saveIntradayBars", "Batch save failed: " + e.getMessage());
             return false;
@@ -212,20 +218,23 @@ public class StockRedisCache {
                     }
                     String symbol = stockBars.getSymbol().trim();
                     String interval = stockBars.getInterval().trim().toUpperCase(Locale.ROOT);
+                    if (symbol.isEmpty() || interval.isEmpty()) continue;
                     List<OHLCV> bars = stockBars.getBars();
 
                     if (bars == null || bars.isEmpty()) continue;
 
                     for (OHLCV bar : bars) {
                         try {
+                            if (bar == null || bar.getTime() == null) continue;
                             String barDate = bar.getTime().toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE);
                             String key = generateKey(HISTORICAL_PREFIX, symbol, interval, barDate);
                             
                             String json = redisObjectMapper.writeValueAsString(bar);
-                            long ttlSeconds = historicalTtlSeconds;
+                            long ttlSeconds = historicalTtlSeconds > 0 ? historicalTtlSeconds : 86400L;
 
                             byte[] keyBytes = redisTemplate.getStringSerializer().serialize(key);
                             byte[] valueBytes = redisTemplate.getStringSerializer().serialize(json);
+                            if (keyBytes == null || keyBytes.length == 0 || valueBytes == null || valueBytes.length == 0) continue;
 
                             connection.setEx(keyBytes, ttlSeconds, valueBytes);
                             queuedWrites[0]++;
@@ -380,6 +389,11 @@ public class StockRedisCache {
      * @return Map of symbol to StockBars objects
      */
     public Map<String, StockBars> getMultiSymbolBars(List<String> symbols, String interval, String date) {
+        return getMultiSymbolBars(symbols, interval, date, false);
+    }
+
+    public Map<String, StockBars> getMultiSymbolBars(List<String> symbols, String interval, String date,
+            boolean sessionSnapshot) {
         validateInterval(interval);
         validateDate(date);
 
@@ -391,12 +405,14 @@ public class StockRedisCache {
         // - TODAY's data (live market data) → always INTRADAY regardless of interval
         // - PAST dates with daily+ intervals → HISTORICAL
         // - PAST dates with sub-day intervals → INTRADAY
-        LocalDate today = LocalDate.now();
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
         LocalDate queryDate = LocalDate.parse(date, DateTimeFormatter.ISO_LOCAL_DATE);
         boolean isToday = queryDate.equals(today);
 
         String prefix;
-        if (isToday) {
+        if (sessionSnapshot || isToday) {
+            // The OHLC writer stores the resolved session in this namespace even
+            // when that session spans a wall-clock date rollover or a holiday.
             // TODAY's live data is always intraday
             prefix = INTRADAY_PREFIX;
         } else {
@@ -423,6 +439,10 @@ public class StockRedisCache {
 
         // Count how many values were found
         long foundCount = jsonValues.stream().filter(Objects::nonNull).count();
+        if (sessionSnapshot && foundCount < keys.size()) {
+            log.debug("getMultiSymbolBars", "Redis session lookup raw hits " + foundCount + "/" + keys.size()
+                    + ", sample key: " + keys.get(0));
+        }
 
         Map<String, StockBars> result = new HashMap<>();
 

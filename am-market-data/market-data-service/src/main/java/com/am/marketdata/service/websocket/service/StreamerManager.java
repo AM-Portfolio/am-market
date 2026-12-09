@@ -62,6 +62,7 @@ public class StreamerManager implements StreamerListener {
     private final GlobalMarketScheduleService globalMarketScheduleService;
     private final com.am.marketdata.service.MarketHoursService marketHoursService;
     private final Executor cacheBackfillExecutor;
+    private final java.util.concurrent.ConcurrentHashMap<String, Double> livePrevCloseState = new java.util.concurrent.ConcurrentHashMap<>();
     private final UpstoxV3FeedConverter v3FeedConverter;
 
     @Value("${market.websocket.reconnect-initial-delay-ms:5000}")
@@ -621,7 +622,6 @@ public class StreamerManager implements StreamerListener {
                     String symbol = entry.getKey();
                     OHLCQuote quote = entry.getValue();
                     if (quote != null) {
-
                         // ---------------------------------------------------------
                         // GLOBAL INDEX ROUTING
                         // If the instrument key is a GLOBAL_* key (from Upstox Global
@@ -644,32 +644,40 @@ public class StreamerManager implements StreamerListener {
                         double high = quote.getOhlc() != null ? quote.getOhlc().getHigh() : 0.0;
                         double low = quote.getOhlc() != null ? quote.getOhlc().getLow() : 0.0;
                         double close = quote.getOhlc() != null ? quote.getOhlc().getClose() : 0.0;
-                        // 1. Prioritize the official adjusted previousClose from the Redis cache
-                        Double prevClose = cacheService.getPreviousClose(symbol);
-                        
-                        // 2. Fall back to the streaming tick's previousClose if the cache is empty
-                        if (prevClose == null || !Double.isFinite(prevClose) || prevClose <= 0.0) {
-                            prevClose = quote.getPreviousClose();
-                            // Some provider paths expose the session move but not the
-                            // baseline. Derive the baseline from that verified move;
-                            // never use today's OHLC close as yesterday's close.
-                            if ((prevClose == null || !Double.isFinite(prevClose) || prevClose <= 0.0)
-                                    && quote.getChange() != null
-                                    && Double.isFinite(quote.getChange())) {
+                        // 1. Prioritize valid live Upstox tick previousClose (ltpc.cp) so stale cache never overwrites it
+                        double tickPrevClose = quote.getPreviousClose();
+                        Double prevClose = (Double.isFinite(tickPrevClose) && tickPrevClose > 0.0) ? tickPrevClose : null;
+                        if (prevClose != null) {
+                            Double knownPrevClose = livePrevCloseState.get(symbol);
+                            if (knownPrevClose == null || Math.abs(knownPrevClose - prevClose) > 1e-6) {
+                                livePrevCloseState.put(symbol, prevClose);
+                                final double resolvedPrevClose = prevClose;
+                                cacheBackfillExecutor.execute(() -> {
+                                    try {
+                                        cacheService.setPreviousClose(symbol, resolvedPrevClose);
+                                    } catch (Exception e) {
+                                        log.debug("[PREV_CLOSE_SYNC] Async setPreviousClose failed for {}: {}", symbol, e.getMessage());
+                                    }
+                                });
+                            }
+                        } else {
+                            // 2. Fall back to Redis/DB previousClose only when the streaming tick lacks ltpc.cp
+                            prevClose = cacheService.getPreviousClose(symbol);
+                            if ((prevClose == null || !Double.isFinite(prevClose) || prevClose <= 0.0) && quote.getChange() != null && Double.isFinite(quote.getChange())) {
                                 double derivedPreviousClose = lastPrice - quote.getChange();
                                 if (Double.isFinite(derivedPreviousClose) && derivedPreviousClose > 0.0) {
                                     prevClose = derivedPreviousClose;
+                                    cacheService.setPreviousClose(symbol, prevClose);
                                 }
-                            }
-                            // Dynamically populate Redis so subsequent updates don't hit the fallback logic
-                            if (prevClose != null && Double.isFinite(prevClose) && prevClose > 0.0) {
-                                cacheService.setPreviousClose(symbol, prevClose);
                             }
                         }
                         if (prevClose != null && Double.isFinite(prevClose) && prevClose > 0.0) {
                             // The same common quote proceeds to Redis/Mongo and Kafka below.
                             // Set the resolved baseline before either path can serialize it.
                             quote.setPreviousClose(prevClose);
+                        } else {
+                            prevClose = null;
+                            quote.setPreviousClose(0.0);
                         }
 
                         Double change = null;

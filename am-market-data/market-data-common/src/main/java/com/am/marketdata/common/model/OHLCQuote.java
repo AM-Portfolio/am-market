@@ -38,7 +38,13 @@ public class OHLCQuote {
     private Long oiDayHigh;
     private Long oiDayLow;
     private QuoteDepth marketDepth;
+    private Instant marketDepthTimestamp;
+    private Boolean marketDepthLive;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private String depthInstrumentKey;
     private Instant quoteTimestamp;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private java.time.LocalDateTime barTime;
     private LocalDate quoteTradeDate;
 
     @Data

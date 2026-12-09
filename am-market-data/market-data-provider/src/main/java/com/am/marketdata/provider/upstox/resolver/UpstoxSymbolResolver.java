@@ -300,6 +300,8 @@ public class UpstoxSymbolResolver implements SymbolResolver {
             return new HashMap<>();
         }
 
+        prefetchAliases(symbols);
+
         Map<String, com.am.marketdata.common.model.UpstoxInstrument> results = new HashMap<>();
         List<String> uncachedSymbols = new ArrayList<>();
 
@@ -513,11 +515,45 @@ public class UpstoxSymbolResolver implements SymbolResolver {
         return inst;
     }
 
-    private String normalizeTradingSymbol(String symbol) {
-        /*
-         * Old watchlists may still publish NSE:NSE:IDEA. Upstox stores IDEA as
-         * the trading symbol, so remove repeated known exchange labels first.
-         */
+    private void prefetchAliases(java.util.Collection<String> symbols) {
+        if (symbols == null || symbols.isEmpty() || symbolAliasRepository == null) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        Set<String> missing = new java.util.LinkedHashSet<>();
+        for (String symbol : symbols) {
+            String cleaned = stripExchangePrefixes(symbol);
+            if (!cleaned.isEmpty()) {
+                CachedAlias cached = symbolAliasCache.get(cleaned);
+                if (cached == null || now >= cached.expiresAtMillis()) {
+                    missing.add(cleaned);
+                }
+            }
+        }
+        if (missing.isEmpty()) {
+            return;
+        }
+        try {
+            Iterable<com.am.marketdata.common.model.SymbolAlias> found = symbolAliasRepository.findAllById(missing);
+            Set<String> hitIds = new java.util.HashSet<>();
+            for (com.am.marketdata.common.model.SymbolAlias alias : found) {
+                if (alias != null && alias.getId() != null && alias.getTarget() != null) {
+                    String id = alias.getId().trim().toUpperCase();
+                    symbolAliasCache.put(id, new CachedAlias(alias.getTarget().trim().toUpperCase(), now + ALIAS_HIT_TTL_MS));
+                    hitIds.add(id);
+                }
+            }
+            for (String id : missing) {
+                if (!hitIds.contains(id)) {
+                    symbolAliasCache.put(id, new CachedAlias(id, now + ALIAS_MISS_TTL_MS));
+                }
+            }
+        } catch (Exception ignored) {
+            // Fall back to per-symbol lookup / cached values if batch prefetch fails
+        }
+    }
+
+    private String stripExchangePrefixes(String symbol) {
         String cleaned = symbol == null ? "" : symbol.trim().toUpperCase();
         while (cleaned.contains(":")) {
             int delimiter = cleaned.indexOf(':');
@@ -527,6 +563,15 @@ public class UpstoxSymbolResolver implements SymbolResolver {
             }
             cleaned = cleaned.substring(delimiter + 1).trim();
         }
+        return cleaned;
+    }
+
+    private String normalizeTradingSymbol(String symbol) {
+        /*
+         * Old watchlists may still publish NSE:NSE:IDEA. Upstox stores IDEA as
+         * the trading symbol, so remove repeated known exchange labels first.
+         */
+        String cleaned = stripExchangePrefixes(symbol);
         long now = System.currentTimeMillis();
         CachedAlias cached = symbolAliasCache.get(cleaned);
         String target = (cached != null && now < cached.expiresAtMillis()) ? cached.target() : null;
