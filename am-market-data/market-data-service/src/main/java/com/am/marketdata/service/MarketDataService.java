@@ -271,7 +271,7 @@ public class MarketDataService {
                     if (forceRefresh) {
                         cacheService.cacheLatestPrices(result);
                     } else {
-                        cacheService.overlayLatestPrices(result);
+                        cacheService.overlayLatestPrices(result, timeFrame != TimeFrame.FIVE_MINUTE);
                         cacheService.cacheLatestPrices(result);
                     }
                     applyOfficialDailyCloseWhenMarketClosed(result);
@@ -367,6 +367,13 @@ public class MarketDataService {
     public HistoricalData getHistoricalData(String symbol, Date fromDate, Date toDate, TimeFrame interval,
             boolean continuous, Map<String, Object> additionalParams, String providerName,
             boolean isIndexSymbol) {
+        return getHistoricalData(symbol, fromDate, toDate, interval, continuous, additionalParams, providerName,
+                isIndexSymbol, 0);
+    }
+
+    public HistoricalData getHistoricalData(String symbol, Date fromDate, Date toDate, TimeFrame interval,
+            boolean continuous, Map<String, Object> additionalParams, String providerName,
+            boolean isIndexSymbol, long databaseBudgetMs) {
         Timer.Sample timer = Timer.start(meterRegistry);
         log.info(
                 "[INTERVAL_TRACE] MarketDataService.getHistoricalData: Fetching historical data for symbol: {}, interval: {} (enum: {}, apiValue: {}), from: {}, to: {}, continuous: {}, isIndexSymbol: {}",
@@ -394,6 +401,7 @@ public class MarketDataService {
                     .targetProviderName(providerName)
                     .isIndexSymbol(isIndexSymbol)
                     .producer(producer)
+                    .databaseBudgetMs(databaseBudgetMs)
                     .build();
 
             log.info(
