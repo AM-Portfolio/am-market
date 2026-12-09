@@ -1,12 +1,16 @@
 package com.am.marketdata.provider.upstox.converter;
 
 import com.am.marketdata.common.model.OHLCQuote;
+import com.am.marketdata.common.model.QuoteDepth;
+import com.am.marketdata.common.model.QuoteDepthLevel;
 import com.upstox.feeder.MarketUpdateV3;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
 import java.util.Map;
+import java.util.ArrayList;
+import java.util.List;
 import java.time.Instant;
 
 /**
@@ -47,8 +51,9 @@ public class UpstoxV3FeedConverter {
             // Extract data from each feed
             feeds.forEach((instrumentKey, feed) -> {
                 try {
-                    OHLCQuote quote = extractQuote(feed);
+                    OHLCQuote quote = extractQuote(feed, updateV3.getCurrentTs());
                     if (quote != null && quote.getLastPrice() > 0) {
+                        if (quote.getMarketDepthTimestamp() != null) quote.setDepthInstrumentKey(instrumentKey);
                         results.put(instrumentKey, quote);
                         log.debug("Extracted quote for {}: LTP={}", instrumentKey, quote.getLastPrice());
                     }
@@ -68,7 +73,7 @@ public class UpstoxV3FeedConverter {
      * Extract OHLCQuote from MarketUpdateV3.Feed
      * Structure: Feed -> fullFeed -> marketFF/indexFF -> ltpc -> ltp
      */
-    private OHLCQuote extractQuote(MarketUpdateV3.Feed feed) {
+    private OHLCQuote extractQuote(MarketUpdateV3.Feed feed, long feedTimestamp) {
         if (feed == null) {
             return null;
         }
@@ -89,6 +94,15 @@ public class UpstoxV3FeedConverter {
             if (fullFeed.getMarketFF() != null) {
                 ltpc = fullFeed.getMarketFF().getLtpc();
                 marketOHLC = fullFeed.getMarketFF().getMarketOHLC();
+                quote.setVolume(fullFeed.getMarketFF().getVtt());
+                var marketLevel = fullFeed.getMarketFF().getMarketLevel();
+                if (feedTimestamp > 0 && marketLevel != null) {
+                    QuoteDepth depth = readDepth(marketLevel.getBidAskQuote());
+                    if (depth != null) {
+                        quote.setMarketDepth(depth);
+                        quote.setMarketDepthTimestamp(Instant.ofEpochMilli(feedTimestamp));
+                    }
+                }
             } else if (fullFeed.getIndexFF() != null) {
                 ltpc = fullFeed.getIndexFF().getLtpc();
                 marketOHLC = fullFeed.getIndexFF().getMarketOHLC();
@@ -130,5 +144,29 @@ public class UpstoxV3FeedConverter {
         }
 
         return quote;
+    }
+
+    private QuoteDepth readDepth(List<MarketUpdateV3.Quote> levels) {
+        if (levels == null || levels.isEmpty()) {
+            return null;
+        }
+        List<QuoteDepthLevel> bids = new ArrayList<>(5);
+        List<QuoteDepthLevel> asks = new ArrayList<>(5);
+        for (var level : levels) {
+            if (level == null) {
+                continue;
+            }
+            if (bids.size() < 5 && level.getBidQ() > 0 && validPrice(level.getBidP())) {
+                bids.add(QuoteDepthLevel.builder().price(level.getBidP()).quantity(level.getBidQ()).build());
+            }
+            if (asks.size() < 5 && level.getAskQ() > 0 && validPrice(level.getAskP())) {
+                asks.add(QuoteDepthLevel.builder().price(level.getAskP()).quantity(level.getAskQ()).build());
+            }
+        }
+        return QuoteDepth.builder().buy(bids).sell(asks).build();
+    }
+
+    private boolean validPrice(double price) {
+        return Double.isFinite(price) && price > 0;
     }
 }

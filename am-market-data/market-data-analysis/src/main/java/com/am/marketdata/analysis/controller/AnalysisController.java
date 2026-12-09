@@ -120,7 +120,7 @@ public class AnalysisController {
             @RequestParam(defaultValue = "10") int years,
             @RequestParam(defaultValue = "false") boolean detailed) {
 
-        return ResponseEntity.ok(analysisService.getHistoricalPerformance(symbol, years, detailed));
+        return ResponseEntity.ok(analysisService.getMonthlyPerformance(symbol, years, detailed));
     }
 
     @GetMapping("/heatmap")

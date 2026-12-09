@@ -812,7 +812,13 @@ public class MarketDataCacheService {
 
             // Execute 1 bulk micro-pipelined batch write instead of 300 individual calls
             if (!batchStockBars.isEmpty()) {
-                stockCacheService.cacheIntradayBars(batchStockBars);
+                // The planned keys only describe the batch. A failed or bypassed pipeline
+                // must not be reported as a successful refill.
+                if (!stockCacheService.cacheIntradayBars(batchStockBars)) {
+                    log.warn("cacheOHLCData", "OHLC cache batch failed for {} symbols, timeframe {}, session {}",
+                            batchStockBars.size(), interval, today);
+                    return;
+                }
             }
 
             // Smart logging: if keys are huge (>1000), show only count in INFO
@@ -997,7 +1003,7 @@ public class MarketDataCacheService {
                     timeFrame.getApiValue(), today));
 
             // Try to get data from cache
-            Map<String, StockBars> cachedBars = stockCacheService.getMultiSymbolBarsWithStats(cleanSymbols,
+            Map<String, StockBars> cachedBars = stockCacheService.getSessionSnapshotBars(cleanSymbols,
                     timeFrame.getApiValue(), today);
 
             log.info("getOHLCFromCache", "[CACHE_RESULT] Redis returned {} stocks out of {} requested",

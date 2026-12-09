@@ -30,6 +30,14 @@ public interface WatchlistRepository extends MongoRepository<Watchlist, String> 
     Optional<Watchlist> findByUserIdAndIsDefaultTrue(String userId);
 
     /**
+     * Returns every default document in creation order.  The list form is
+     * intentional: older deployments did not have a unique default index, so
+     * a duplicate must not make the read path fail with a non-unique-result
+     * exception while the data repair is being rolled out.
+     */
+    List<Watchlist> findByUserIdAndIsDefaultTrueOrderByCreatedAtAsc(String userId);
+
+    /**
      * Checks if a user already has a watchlist with the given name (case-insensitive check handled in service).
      */
     boolean existsByUserIdAndName(String userId, String name);

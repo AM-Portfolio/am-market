@@ -179,6 +179,10 @@ public class StockCacheService {
         return symbolService.getMultiSymbolBarsWithStats(symbols, interval, date);
     }
 
+    public Map<String, StockBars> getSessionSnapshotBars(List<String> symbols, String interval, String sessionDate) {
+        return symbolService.getMultiSymbolBarsWithStats(symbols, interval, sessionDate, true);
+    }
+
     /**
      * Get today's bars for multiple symbols
      */
