@@ -7,12 +7,19 @@ import com.am.marketdata.watchlist.repository.WatchlistItemRepository;
 import com.am.marketdata.watchlist.repository.WatchlistRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -37,6 +44,7 @@ public class WatchlistService {
 
     private final WatchlistRepository watchlistRepository;
     private final WatchlistItemRepository watchlistItemRepository;
+    private final MongoTemplate mongoTemplate;
     private final StringRedisTemplate stringRedisTemplate;
     private final String activeSetRedisKey;
     private final int maxWatchlistsPerUser;
@@ -46,6 +54,7 @@ public class WatchlistService {
     public WatchlistService(
             WatchlistRepository watchlistRepository,
             WatchlistItemRepository watchlistItemRepository,
+            MongoTemplate mongoTemplate,
             @Nullable StringRedisTemplate stringRedisTemplate,
             @Value("${market.active-symbols.redis-key:" + DEFAULT_ACTIVE_SET_KEY + "}") String activeSetRedisKey,
             @Value("${market.watchlist.max-per-user:" + DEFAULT_MAX_WATCHLISTS_PER_USER + "}") int maxWatchlistsPerUser,
@@ -53,6 +62,7 @@ public class WatchlistService {
             @Value("${market.watchlist.default-name:" + DEFAULT_WATCHLIST_NAME + "}") String defaultWatchlistName) {
         this.watchlistRepository = watchlistRepository;
         this.watchlistItemRepository = watchlistItemRepository;
+        this.mongoTemplate = mongoTemplate;
         this.stringRedisTemplate = stringRedisTemplate;
         this.activeSetRedisKey = activeSetRedisKey;
         this.maxWatchlistsPerUser = maxWatchlistsPerUser;
@@ -65,19 +75,71 @@ public class WatchlistService {
      * Ensures every user has at least one default watchlist container.
      */
     public Watchlist getOrCreateDefaultWatchlist(String userId) {
-        return watchlistRepository.findByUserIdAndIsDefaultTrue(userId)
-                .orElseGet(() -> {
-                    log.info("Auto-seeding default watchlist '{}' for user {}", defaultWatchlistName, userId);
-                    Watchlist defaultList = Watchlist.builder()
-                            .userId(userId)
-                            .name(defaultWatchlistName)
-                            .isDefault(true)
-                            .displayOrder(0)
-                            .createdAt(LocalDateTime.now())
-                            .updatedAt(LocalDateTime.now())
-                            .build();
-                    return watchlistRepository.save(defaultList);
-                });
+        List<Watchlist> existingDefaults = watchlistRepository
+                .findByUserIdAndIsDefaultTrueOrderByCreatedAtAsc(userId);
+        if (!existingDefaults.isEmpty()) {
+            return selectCanonicalDefault(existingDefaults, userId);
+        }
+
+        LocalDateTime now = LocalDateTime.now();
+        Watchlist seed = Watchlist.builder()
+                .userId(userId)
+                .name(defaultWatchlistName)
+                .isDefault(true)
+                .displayOrder(0)
+                .createdAt(now)
+                .updatedAt(now)
+                .build();
+
+        try {
+            // A single MongoDB upsert removes the check-then-save race between
+            // concurrent requests. The unique partial index (DB rollout) is
+            // still the final cross-pod guarantee; DuplicateKeyException below
+            // makes this path safe while that index is being introduced.
+            Watchlist created = mongoTemplate.findAndModify(
+                    Query.query(Criteria.where("userId").is(userId).and("isDefault").is(true)),
+                    new Update()
+                            .setOnInsert("userId", seed.getUserId())
+                            .setOnInsert("name", seed.getName())
+                            .setOnInsert("isDefault", true)
+                            .setOnInsert("displayOrder", 0)
+                            .setOnInsert("createdAt", seed.getCreatedAt())
+                            .setOnInsert("updatedAt", seed.getUpdatedAt()),
+                    FindAndModifyOptions.options().upsert(true).returnNew(true),
+                    Watchlist.class);
+            if (created != null) {
+                log.info("Auto-seeded default watchlist '{}' for user {}", defaultWatchlistName, userId);
+                return created;
+            }
+        } catch (DuplicateKeyException duplicate) {
+            // Another pod won the insert. Re-read instead of surfacing a 500.
+            log.debug("Default watchlist was created concurrently for user {}", userId);
+        }
+
+        List<Watchlist> afterRace = watchlistRepository
+                .findByUserIdAndIsDefaultTrueOrderByCreatedAtAsc(userId);
+        if (!afterRace.isEmpty()) {
+            return selectCanonicalDefault(afterRace, userId);
+        }
+        throw new IllegalStateException("Unable to create default watchlist for user " + userId);
+    }
+
+    /**
+     * Tolerates legacy duplicate defaults until the one-default Mongo index is
+     * installed. Prefer the list containing the most items so no user data is
+     * hidden; use the oldest document as a deterministic tie-breaker.
+     */
+    private Watchlist selectCanonicalDefault(List<Watchlist> defaults, String userId) {
+        if (defaults.size() > 1) {
+            log.warn("Found {} default watchlists for user {}; using the populated canonical list",
+                    defaults.size(), userId);
+        }
+        return defaults.stream()
+                .max(Comparator
+                        .comparingLong((Watchlist list) -> watchlistItemRepository.countByWatchlistId(list.getId()))
+                        .thenComparing(Watchlist::getCreatedAt,
+                                Comparator.nullsFirst(Comparator.reverseOrder())))
+                .orElseThrow(() -> new IllegalStateException("Default watchlist list was unexpectedly empty"));
     }
 
     /**

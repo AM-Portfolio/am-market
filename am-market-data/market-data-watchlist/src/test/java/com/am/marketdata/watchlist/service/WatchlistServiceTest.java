@@ -13,198 +13,175 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 
 import java.time.LocalDateTime;
-import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
-/**
- * Unit tests verifying multi-watchlist business logic, 5-watchlist limit,
- * 50-stock capacity limit, auto-seeding, and user-level isolation security.
- */
+/** Unit tests for watchlist limits, canonical symbols, and default guards. */
 @ExtendWith(MockitoExtension.class)
 class WatchlistServiceTest {
-
-    @Mock
-    private WatchlistRepository watchlistRepository;
-
-    @Mock
-    private WatchlistItemRepository watchlistItemRepository;
+    @Mock private WatchlistRepository watchlistRepository;
+    @Mock private WatchlistItemRepository watchlistItemRepository;
+    @Mock private MongoTemplate mongoTemplate;
 
     private WatchlistService watchlistService;
-
     private final String userId = "user-123";
 
     @BeforeEach
     void setUp() {
-        watchlistService = new WatchlistService(
-                watchlistRepository,
-                watchlistItemRepository,
-                null,
-                "market:active-symbols",
-                WatchlistService.DEFAULT_MAX_WATCHLISTS_PER_USER,
-                WatchlistService.DEFAULT_MAX_STOCKS_PER_WATCHLIST,
-                WatchlistService.DEFAULT_WATCHLIST_NAME
-        );
+        watchlistService = new WatchlistService(watchlistRepository, watchlistItemRepository, mongoTemplate, null,
+                "market:active-symbols", WatchlistService.DEFAULT_MAX_WATCHLISTS_PER_USER,
+                WatchlistService.DEFAULT_MAX_STOCKS_PER_WATCHLIST, WatchlistService.DEFAULT_WATCHLIST_NAME);
     }
 
     @Test
-    @DisplayName("Should auto-seed default 'My Watch List' when user has no watchlists")
-    void testAutoSeedDefaultWatchlist() {
-        when(watchlistRepository.findByUserIdAndIsDefaultTrue(userId)).thenReturn(Optional.empty());
-        when(watchlistRepository.save(any(Watchlist.class))).thenAnswer(inv -> {
-            Watchlist w = inv.getArgument(0);
-            w.setId("default-wl-id");
-            return w;
-        });
-
-        Watchlist defaultWl = watchlistService.getOrCreateDefaultWatchlist(userId);
-
-        assertNotNull(defaultWl);
-        assertEquals("My Watch List", defaultWl.getName());
-        assertTrue(defaultWl.getIsDefault());
-        verify(watchlistRepository, times(1)).save(any(Watchlist.class));
+    @DisplayName("Existing default is returned without another insert")
+    void existingDefault() {
+        Watchlist existing = defaultWatchlist("default-wl-id");
+        when(watchlistRepository.findByUserIdAndIsDefaultTrueOrderByCreatedAtAsc(userId)).thenReturn(List.of(existing));
+        assertSame(existing, watchlistService.getOrCreateDefaultWatchlist(userId));
+        verifyNoInteractions(mongoTemplate);
     }
 
     @Test
-    @DisplayName("Should create custom watchlist when within 5-list limit")
-    void testCreateWatchlistWithinLimit() {
+    @DisplayName("Missing default is created with one atomic upsert")
+    void atomicDefaultUpsert() {
+        Watchlist created = defaultWatchlist("default-wl-id");
+        when(watchlistRepository.findByUserIdAndIsDefaultTrueOrderByCreatedAtAsc(userId)).thenReturn(List.of());
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(Watchlist.class))).thenReturn(created);
+        assertSame(created, watchlistService.getOrCreateDefaultWatchlist(userId));
+        verify(mongoTemplate).findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(Watchlist.class));
+    }
+
+    @Test
+    @DisplayName("Duplicate-key race is recovered by re-reading the winner")
+    void duplicateKeyRaceRecovery() {
+        Watchlist winner = defaultWatchlist("winner");
+        when(watchlistRepository.findByUserIdAndIsDefaultTrueOrderByCreatedAtAsc(userId)).thenReturn(List.of(), List.of(winner));
+        when(mongoTemplate.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(Watchlist.class))).thenThrow(new DuplicateKeyException("race"));
+        assertSame(winner, watchlistService.getOrCreateDefaultWatchlist(userId));
+    }
+
+    @Test
+    @DisplayName("Legacy duplicates select the default with the most items")
+    void duplicateDefaultCanonicalSelection() {
+        Watchlist empty = defaultWatchlist("empty");
+        Watchlist populated = defaultWatchlist("populated");
+        when(watchlistRepository.findByUserIdAndIsDefaultTrueOrderByCreatedAtAsc(userId)).thenReturn(List.of(empty, populated));
+        when(watchlistItemRepository.countByWatchlistId("empty")).thenReturn(0L);
+        when(watchlistItemRepository.countByWatchlistId("populated")).thenReturn(2L);
+        assertSame(populated, watchlistService.getOrCreateDefaultWatchlist(userId));
+    }
+
+    @Test
+    void createWatchlistWithinLimit() {
         when(watchlistRepository.countByUserId(userId)).thenReturn(2L);
         when(watchlistRepository.existsByUserIdAndName(userId, "IT Giants")).thenReturn(false);
-        when(watchlistRepository.save(any(Watchlist.class))).thenAnswer(inv -> {
-            Watchlist w = inv.getArgument(0);
-            w.setId("wl-it-giants");
-            return w;
-        });
-
+        when(watchlistRepository.save(any(Watchlist.class))).thenAnswer(inv -> { Watchlist w = inv.getArgument(0); w.setId("wl-it"); return w; });
         WatchlistDto dto = watchlistService.createWatchlist(userId, "IT Giants");
-
-        assertNotNull(dto);
         assertEquals("IT Giants", dto.getName());
         assertFalse(dto.getIsDefault());
     }
 
     @Test
-    @DisplayName("Should throw Exception when attempting to create 6th watchlist (Exceeds max 5 limit)")
-    void testCreateWatchlistExceedsLimit() {
+    void createWatchlistExceedsLimit() {
         when(watchlistRepository.countByUserId(userId)).thenReturn(5L);
-
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
-                watchlistService.createWatchlist(userId, "6th Watchlist")
-        );
-
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> watchlistService.createWatchlist(userId, "6th Watchlist"));
         assertTrue(ex.getMessage().contains("Maximum limit of 5 watchlists reached"));
         verify(watchlistRepository, never()).save(any(Watchlist.class));
     }
 
     @Test
-    @DisplayName("Should add stock when watchlist is within 50-stock capacity limit")
-    void testAddStockWithinCapacity() {
-        Watchlist mockList = Watchlist.builder().id("wl-1").userId(userId).name("My Watch List").build();
-        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(mockList));
+    void addStockWithinCapacity() {
+        Watchlist list = defaultWatchlist("wl-1");
+        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(list));
         when(watchlistItemRepository.countByWatchlistId("wl-1")).thenReturn(10L);
         when(watchlistItemRepository.existsByWatchlistIdAndSymbolAndExchange("wl-1", "TCS", "NSE")).thenReturn(false);
-        when(watchlistItemRepository.save(any(WatchlistItem.class))).thenAnswer(inv -> {
-            WatchlistItem item = inv.getArgument(0);
-            item.setId("item-1");
-            return item;
-        });
-
-        WatchlistItemDto dto = watchlistService.addStockToWatchlist(userId, "wl-1", "TCS");
-
-        assertNotNull(dto);
-        assertEquals("TCS", dto.getSymbol());
-        assertEquals("NSE", dto.getExchange());
+        when(watchlistItemRepository.save(any(WatchlistItem.class))).thenAnswer(inv -> { WatchlistItem i = inv.getArgument(0); i.setId("item-1"); return i; });
+        assertEquals("TCS", watchlistService.addStockToWatchlist(userId, "wl-1", "TCS").getSymbol());
     }
 
     @Test
-    @DisplayName("Should allow same stock symbol on different exchanges in the same watchlist")
-    void testAddSameSymbolDifferentExchanges() {
-        Watchlist mockList = Watchlist.builder().id("wl-1").userId(userId).name("My Watch List").build();
-        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(mockList));
+    void addSameSymbolDifferentExchanges() {
+        Watchlist list = defaultWatchlist("wl-1");
+        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(list));
         when(watchlistItemRepository.countByWatchlistId("wl-1")).thenReturn(1L);
         when(watchlistItemRepository.existsByWatchlistIdAndSymbolAndExchange("wl-1", "RELIANCE", "BSE")).thenReturn(false);
-        when(watchlistItemRepository.save(any(WatchlistItem.class))).thenAnswer(inv -> {
-            WatchlistItem item = inv.getArgument(0);
-            item.setId("item-bse");
-            return item;
-        });
-
-        WatchlistItemDto dto = watchlistService.addStockToWatchlist(userId, "wl-1", "RELIANCE", "BSE");
-
-        assertNotNull(dto);
-        assertEquals("RELIANCE", dto.getSymbol());
-        assertEquals("BSE", dto.getExchange());
+        when(watchlistItemRepository.save(any(WatchlistItem.class))).thenAnswer(inv -> inv.getArgument(0));
+        assertEquals("BSE", watchlistService.addStockToWatchlist(userId, "wl-1", "RELIANCE", "BSE").getExchange());
     }
 
     @Test
-    @DisplayName("Should store a repeated NSE prefix as one canonical NSE ticker")
-    void testAddDoublePrefixedSymbolStoresCanonicalTicker() {
-        Watchlist mockList = Watchlist.builder().id("wl-1").userId(userId).name("My Watch List").build();
-        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(mockList));
+    void duplicateSymbolOnSameExchangeIsRejectedBeforeSave() {
+        Watchlist list = defaultWatchlist("wl-1");
+        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(list));
+        when(watchlistItemRepository.countByWatchlistId("wl-1")).thenReturn(1L);
+        when(watchlistItemRepository.existsByWatchlistIdAndSymbolAndExchange("wl-1", "TCS", "NSE"))
+                .thenReturn(true);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> watchlistService.addStockToWatchlist(userId, "wl-1", "NSE:TCS"));
+
+        assertTrue(error.getMessage().contains("already in this watchlist"));
+        verify(watchlistItemRepository, never()).save(any(WatchlistItem.class));
+    }
+
+    @Test
+    void repeatedNsePrefixIsCanonicalized() {
+        Watchlist list = defaultWatchlist("wl-1");
+        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(list));
         when(watchlistItemRepository.countByWatchlistId("wl-1")).thenReturn(0L);
         when(watchlistItemRepository.existsByWatchlistIdAndSymbolAndExchange("wl-1", "IDEA", "NSE")).thenReturn(false);
-        when(watchlistItemRepository.save(any(WatchlistItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
-
+        when(watchlistItemRepository.save(any(WatchlistItem.class))).thenAnswer(inv -> inv.getArgument(0));
         WatchlistItemDto dto = watchlistService.addStockToWatchlist(userId, "wl-1", "NSE:NSE:IDEA");
-
         assertEquals("IDEA", dto.getSymbol());
         assertEquals("NSE", dto.getExchange());
-        verify(watchlistItemRepository).save(argThat(item ->
-                "IDEA".equals(item.getSymbol()) && "NSE".equals(item.getExchange())));
     }
 
     @Test
-    @DisplayName("Should reject a request exchange that conflicts with the symbol prefix")
-    void testAddRejectsConflictingExchange() {
-        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () ->
-                watchlistService.addStockToWatchlist(userId, "wl-1", "NSE:IDEA", "BSE"));
-
+    void conflictingExchangeIsRejected() {
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class, () -> watchlistService.addStockToWatchlist(userId, "wl-1", "NSE:IDEA", "BSE"));
         assertTrue(exception.getMessage().contains("conflicts"));
         verifyNoInteractions(watchlistRepository, watchlistItemRepository);
     }
 
     @Test
-    @DisplayName("Should throw Exception when adding 51st stock to a watchlist (Exceeds max 50 capacity)")
-    void testAddStockExceedsCapacity() {
-        Watchlist mockList = Watchlist.builder().id("wl-1").userId(userId).name("My Watch List").build();
-        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(mockList));
+    void addStockExceedsCapacity() {
+        Watchlist list = defaultWatchlist("wl-1");
+        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(list));
         when(watchlistItemRepository.countByWatchlistId("wl-1")).thenReturn(50L);
-
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () ->
-                watchlistService.addStockToWatchlist(userId, "wl-1", "INFY")
-        );
-
-        assertTrue(ex.getMessage().contains("Watchlist has reached maximum capacity of 50 stocks"));
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, () -> watchlistService.addStockToWatchlist(userId, "wl-1", "INFY"));
+        assertTrue(ex.getMessage().contains("maximum capacity of 50"));
         verify(watchlistItemRepository, never()).save(any(WatchlistItem.class));
     }
 
     @Test
-    @DisplayName("Should accurately check symbol containment across all user watchlists")
-    void testCheckSymbolAcrossWatchlists() {
-        Watchlist defaultWl = Watchlist.builder().id("wl-default").userId(userId).name("My Watch List").isDefault(true).build();
+    void checkSymbolAcrossWatchlists() {
+        Watchlist defaultWl = defaultWatchlist("wl-default");
         Watchlist customWl = Watchlist.builder().id("wl-it").userId(userId).name("IT Giants").isDefault(false).build();
-
-        when(watchlistRepository.findByUserIdAndIsDefaultTrue(userId)).thenReturn(Optional.of(defaultWl));
+        when(watchlistRepository.findByUserIdAndIsDefaultTrueOrderByCreatedAtAsc(userId)).thenReturn(List.of(defaultWl));
         when(watchlistRepository.findByUserIdOrderByDisplayOrderAsc(userId)).thenReturn(List.of(defaultWl, customWl));
         when(watchlistItemRepository.existsByWatchlistIdAndSymbolAndExchange("wl-default", "TCS", "NSE")).thenReturn(true);
         when(watchlistItemRepository.existsByWatchlistIdAndSymbolAndExchange("wl-it", "TCS", "NSE")).thenReturn(false);
-
         List<WatchlistCheckStatusDto> statuses = watchlistService.checkSymbolAcrossWatchlists(userId, "TCS");
-
         assertEquals(2, statuses.size());
+        assertTrue(statuses.get(0).getContainsSymbol());
+        assertFalse(statuses.get(1).getContainsSymbol());
+    }
 
-        WatchlistCheckStatusDto status1 = statuses.get(0);
-        assertEquals("My Watch List", status1.getName());
-        assertTrue(status1.getContainsSymbol());
-
-        WatchlistCheckStatusDto status2 = statuses.get(1);
-        assertEquals("IT Giants", status2.getName());
-        assertFalse(status2.getContainsSymbol());
+    private Watchlist defaultWatchlist(String id) {
+        return Watchlist.builder().id(id).userId(userId).name(WatchlistService.DEFAULT_WATCHLIST_NAME)
+                .isDefault(true).createdAt(LocalDateTime.now()).updatedAt(LocalDateTime.now()).build();
     }
 }

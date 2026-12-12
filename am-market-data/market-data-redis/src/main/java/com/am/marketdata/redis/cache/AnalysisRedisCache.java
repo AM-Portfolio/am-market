@@ -283,8 +283,10 @@ public class AnalysisRedisCache {
             return;
         try {
             String key = getIndicesHistoryKey(years);
+            long ttl = analysisTtlSeconds > 0 ? analysisTtlSeconds : 86400L;
             String json = redisObjectMapper.writeValueAsString(response);
-            redisTemplate.opsForValue().set(key, json, analysisTtlSeconds, TimeUnit.SECONDS);
+            redisTemplate.opsForValue().set(key, json, ttl, TimeUnit.SECONDS);
+            log.info("saveIndicesHistoricalPerformance", "Cached {} ({} bytes, ttl={}s)", key, json.length(), ttl);
         } catch (Exception e) {
             log.error("saveIndicesHistoricalPerformance",
                     "Error caching indices historical performance: " + e.getMessage());
@@ -297,9 +299,11 @@ public class AnalysisRedisCache {
             String key = getIndicesHistoryKey(years);
             String json = redisTemplate.opsForValue().get(key);
             if (json != null) {
+                log.info("getIndicesHistoricalPerformance", "Cache HIT for {} ({} bytes)", key, json.length());
                 return redisObjectMapper.readValue(json,
                         com.am.marketdata.common.model.analysis.IndicesHistoricalPerformanceResponse.class);
             }
+            log.info("getIndicesHistoricalPerformance", "Cache MISS for {}", key);
         } catch (Exception e) {
             log.error("getIndicesHistoricalPerformance",
                     "Error retrieving indices historical performance: " + e.getMessage());
@@ -337,9 +341,11 @@ public class AnalysisRedisCache {
             String key = getConstituentsHistoryKey(indexSymbol, years);
             String json = redisTemplate.opsForValue().get(key);
             if (json != null) {
+                log.info("getIndicesHistoricalPerformance", "Cache HIT for {} ({} bytes)", key, json.length());
                 return redisObjectMapper.readValue(json,
                         com.am.marketdata.common.model.analysis.IndicesHistoricalPerformanceResponse.class);
             }
+            log.info("getIndicesHistoricalPerformance", "Cache MISS for {}", key);
         } catch (Exception e) {
             log.error("getConstituentsHistoricalPerformance",
                     "Error retrieving constituents historical performance: " + e.getMessage());

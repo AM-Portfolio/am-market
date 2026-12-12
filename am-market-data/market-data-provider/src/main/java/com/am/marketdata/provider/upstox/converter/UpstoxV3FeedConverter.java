@@ -1,11 +1,15 @@
 package com.am.marketdata.provider.upstox.converter;
 
 import com.am.marketdata.common.model.OHLCQuote;
+import com.am.marketdata.common.model.QuoteDepth;
+import com.am.marketdata.common.model.QuoteDepthLevel;
 import com.upstox.feeder.MarketUpdateV3;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.time.Instant;
 
@@ -43,11 +47,13 @@ public class UpstoxV3FeedConverter {
             }
 
             log.debug("Processing {} feeds from MarketUpdateV3", feeds.size());
+            long currentTs = updateV3.getCurrentTs();
+            Instant feedTimestamp = currentTs > 0 ? Instant.ofEpochMilli(currentTs) : null;
 
             // Extract data from each feed
             feeds.forEach((instrumentKey, feed) -> {
                 try {
-                    OHLCQuote quote = extractQuote(feed);
+                    OHLCQuote quote = extractQuote(feed, instrumentKey, feedTimestamp);
                     if (quote != null && quote.getLastPrice() > 0) {
                         results.put(instrumentKey, quote);
                         log.debug("Extracted quote for {}: LTP={}", instrumentKey, quote.getLastPrice());
@@ -68,7 +74,7 @@ public class UpstoxV3FeedConverter {
      * Extract OHLCQuote from MarketUpdateV3.Feed
      * Structure: Feed -> fullFeed -> marketFF/indexFF -> ltpc -> ltp
      */
-    private OHLCQuote extractQuote(MarketUpdateV3.Feed feed) {
+    private OHLCQuote extractQuote(MarketUpdateV3.Feed feed, String instrumentKey, Instant feedTimestamp) {
         if (feed == null) {
             return null;
         }
@@ -86,9 +92,11 @@ public class UpstoxV3FeedConverter {
 
             MarketUpdateV3.LTPC ltpc = null;
             MarketUpdateV3.MarketOHLC marketOHLC = null;
+            MarketUpdateV3.MarketLevel marketLevel = null;
             if (fullFeed.getMarketFF() != null) {
                 ltpc = fullFeed.getMarketFF().getLtpc();
                 marketOHLC = fullFeed.getMarketFF().getMarketOHLC();
+                marketLevel = fullFeed.getMarketFF().getMarketLevel();
             } else if (fullFeed.getIndexFF() != null) {
                 ltpc = fullFeed.getIndexFF().getLtpc();
                 marketOHLC = fullFeed.getIndexFF().getMarketOHLC();
@@ -110,6 +118,35 @@ public class UpstoxV3FeedConverter {
             }
             if (ltpc.getLtt() > 0) {
                 quote.setQuoteTimestamp(Instant.ofEpochMilli(ltpc.getLtt()));
+            }
+
+            if (marketLevel != null && marketLevel.getBidAskQuote() != null && !marketLevel.getBidAskQuote().isEmpty()) {
+                List<QuoteDepthLevel> buy = new ArrayList<>();
+                List<QuoteDepthLevel> sell = new ArrayList<>();
+                for (MarketUpdateV3.Quote level : marketLevel.getBidAskQuote()) {
+                    if (level == null) {
+                        continue;
+                    }
+                    // A missing side is represented by zero values; never
+                    // publish a synthetic zero-price order-book level.
+                    if (level.getBidP() > 0) {
+                        buy.add(QuoteDepthLevel.builder()
+                                .price(level.getBidP())
+                                .quantity(level.getBidQ())
+                                .build());
+                    }
+                    if (level.getAskP() > 0) {
+                        sell.add(QuoteDepthLevel.builder()
+                                .price(level.getAskP())
+                                .quantity(level.getAskQ())
+                                .build());
+                    }
+                }
+                if (!buy.isEmpty() || !sell.isEmpty()) {
+                    quote.setMarketDepth(QuoteDepth.builder().buy(buy).sell(sell).build());
+                    quote.setMarketDepthTimestamp(feedTimestamp);
+                    quote.setDepthInstrumentKey(instrumentKey);
+                }
             }
 
             // OHLC is optional in some LTPC/index updates. Keep the LTP quote
