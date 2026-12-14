@@ -1248,7 +1248,7 @@ public class MarketDataCacheService {
                                 if (quoteDate != null) {
                                     quote.setQuoteTradeDate(quoteDate);
                                 }
-                                if (quote.getMarketDepth() != null && quote.getMarketDepthTimestamp() == null && !isFreshMarketDepth(quote, entries.get(i).getKey())) {
+                                if (marketHoursService.isMarketOpen() && quote.getMarketDepth() != null && quote.getMarketDepthTimestamp() == null && !isFreshMarketDepth(quote, entries.get(i).getKey())) {
                                     quote.setMarketDepth(null);
                                 }
                                 if (latestPrice > 0) {
