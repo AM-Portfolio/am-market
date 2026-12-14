@@ -177,14 +177,18 @@ public class MarketDataFetchServiceImpl implements MarketDataFetchService {
     }
 
     private void removeStaleMarketDepth(Map<String, OHLCQuote> quotes) {
+        // Outside market hours the last order-book snapshot is still useful history,
+        // but it must be labelled non-live. During an open session only an unstamped
+        // stale snapshot is removed so callers never mistake it for current depth.
+        boolean marketOpen = marketHoursService != null && marketHoursService.isMarketOpen();
         quotes.forEach((symbol, quote) -> {
             if (quote == null || quote.getMarketDepth() == null) return;
             java.time.Instant depthTime = quote.getMarketDepthTimestamp();
             boolean fresh = MarketDepthFreshness.isFresh(
                     depthTime != null ? depthTime : quote.getQuoteTimestamp(),
                     java.util.concurrent.TimeUnit.SECONDS.toMillis(marketDepthMaxAgeSeconds));
-            quote.setMarketDepthLive(fresh);
-            if (depthTime == null && !fresh) {
+            quote.setMarketDepthLive(marketOpen && fresh);
+            if (marketOpen && depthTime == null && !fresh) {
                 quote.setMarketDepth(null);
                 quote.setMarketDepthLive(null);
             }
