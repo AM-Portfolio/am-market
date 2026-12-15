@@ -115,6 +115,9 @@ public class StockRedisCache {
                             String key = generateKey(INTRADAY_PREFIX, symbol, interval, date);
                             String json = redisObjectMapper.writeValueAsString(bars);
                             long ttlSeconds = calculateIntradayTtl(date);
+                            if (ttlSeconds <= 0) {
+                                ttlSeconds = 3600L;
+                            }
 
                             // Convert strings to bytes for low-level Redis connection access
                             byte[] keyBytes = redisTemplate.getStringSerializer().serialize(key);
@@ -167,6 +170,9 @@ public class StockRedisCache {
 
             // Calculate TTL: end of day + 4 hours
             long ttlSeconds = calculateIntradayTtl(date);
+            if (ttlSeconds <= 0) {
+                ttlSeconds = 3600L;
+            }
 
             redisTemplate.opsForValue().set(key, json, ttlSeconds, TimeUnit.SECONDS);
             return true;
