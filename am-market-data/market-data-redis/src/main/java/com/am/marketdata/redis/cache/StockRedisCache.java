@@ -143,7 +143,8 @@ public class StockRedisCache {
             
             return complete;
         } catch (Exception e) {
-            log.error("saveIntradayBars", "Batch save failed: " + e.getMessage());
+            Throwable root = e.getCause() != null ? e.getCause() : e;
+            log.error("saveIntradayBars", "Batch save failed: " + e.getMessage() + " | cause=" + root.getMessage(), e);
             return false;
         }
     }
@@ -267,7 +268,8 @@ public class StockRedisCache {
             return true;
         } catch (Exception e) {
             redisCircuitBreaker.recordFailure("historical-write", e);
-            log.error("saveHistoricalBar", "Batch save failed", e);
+            Throwable root = e.getCause() != null ? e.getCause() : e;
+            log.error("saveHistoricalBar", "Batch save failed: " + e.getMessage() + " | cause=" + root.getMessage(), e);
             return false;
         }
     }
