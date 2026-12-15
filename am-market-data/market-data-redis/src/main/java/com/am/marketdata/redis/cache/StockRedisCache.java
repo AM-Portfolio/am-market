@@ -122,6 +122,9 @@ public class StockRedisCache {
                             // Convert strings to bytes for low-level Redis connection access
                             byte[] keyBytes = redisTemplate.getStringSerializer().serialize(key);
                             byte[] valueBytes = redisTemplate.getStringSerializer().serialize(json);
+                            if (keyBytes == null || keyBytes.length == 0 || valueBytes == null || valueBytes.length == 0) {
+                                continue;
+                            }
 
                             connection.setEx(keyBytes, ttlSeconds, valueBytes);
 
