@@ -144,8 +144,28 @@ public class StockRedisCache {
             return complete;
         } catch (Exception e) {
             Throwable root = e.getCause() != null ? e.getCause() : e;
-            log.error("saveIntradayBars", "Batch save failed: " + e.getMessage() + " | cause=" + root.getMessage(), e);
-            return false;
+            log.warn("saveIntradayBars", "Pipeline batch save failed (" + root.getMessage() + "), falling back to individual writes");
+            boolean anySuccess = false;
+            for (StockBars bar : stockBarsList) {
+                if (bar == null || bar.getSymbol() == null || bar.getStartDate() == null) {
+                    continue;
+                }
+                try {
+                    String key = generateKey(INTRADAY_PREFIX, bar.getSymbol(), bar.getInterval(), bar.getStartDate());
+                    String json = redisObjectMapper.writeValueAsString(bar.getBars());
+                    long ttlSeconds = calculateIntradayTtl(bar.getStartDate());
+                    if (ttlSeconds <= 0) {
+                        ttlSeconds = 3600L;
+                    }
+                    if (key != null && !key.isEmpty() && json != null && !json.isEmpty()) {
+                        redisTemplate.opsForValue().set(key, json, ttlSeconds, TimeUnit.SECONDS);
+                        anySuccess = true;
+                    }
+                } catch (Exception itemEx) {
+                    log.error("saveIntradayBars", "Individual fallback save failed for " + bar.getSymbol() + ": " + itemEx.getMessage());
+                }
+            }
+            return anySuccess;
         }
     }
 
@@ -267,10 +287,31 @@ public class StockRedisCache {
             redisCircuitBreaker.recordSuccess();
             return true;
         } catch (Exception e) {
-            redisCircuitBreaker.recordFailure("historical-write", e);
             Throwable root = e.getCause() != null ? e.getCause() : e;
-            log.error("saveHistoricalBar", "Batch save failed: " + e.getMessage() + " | cause=" + root.getMessage(), e);
-            return false;
+            log.warn("saveHistoricalBar", "Pipeline batch save failed (" + root.getMessage() + "), falling back to individual writes");
+            long ttlSeconds = historicalTtlSeconds > 0 ? historicalTtlSeconds : 86400L;
+            boolean anySuccess = false;
+            for (StockBars bar : stockBarsList) {
+                if (bar == null || bar.getSymbol() == null || bar.getStartDate() == null) {
+                    continue;
+                }
+                try {
+                    String key = generateKey(HISTORICAL_PREFIX, bar.getSymbol(), bar.getInterval(), bar.getStartDate());
+                    String json = redisObjectMapper.writeValueAsString(bar.getBars());
+                    if (key != null && !key.isEmpty() && json != null && !json.isEmpty()) {
+                        redisTemplate.opsForValue().set(key, json, ttlSeconds, TimeUnit.SECONDS);
+                        anySuccess = true;
+                    }
+                } catch (Exception itemEx) {
+                    log.error("saveHistoricalBar", "Individual fallback save failed for " + bar.getSymbol() + ": " + itemEx.getMessage());
+                }
+            }
+            if (anySuccess) {
+                redisCircuitBreaker.recordSuccess();
+            } else {
+                redisCircuitBreaker.recordFailure("historical-write", e);
+            }
+            return anySuccess;
         }
     }
 
