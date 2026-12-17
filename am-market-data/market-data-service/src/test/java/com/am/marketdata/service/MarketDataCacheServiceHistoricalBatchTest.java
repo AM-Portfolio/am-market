@@ -53,10 +53,20 @@ class MarketDataCacheServiceHistoricalBatchTest {
         ValueOperations<String, String> values = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(values);
         String today = quoteSessionWithoutCalendar().toString();
-        List<String> keys = List.of("market:prev-close:TCS", "market:prev-close-date:TCS",
-                "market:latest-price:TCS", "market:prev-close:INFY", "market:prev-close-date:INFY",
-                "market:latest-price:INFY");
-        when(values.multiGet(keys)).thenReturn(Arrays.asList("2400", today, null, "1500", today, null));
+        List<String> keys = List.of(
+                "market:prev-close:NSE:TCS", "market:prev-close-date:NSE:TCS", "market:latest-price:NSE:TCS",
+                "market:prev-close:BSE:TCS", "market:prev-close-date:BSE:TCS", "market:latest-price:BSE:TCS",
+                "market:prev-close:TCS", "market:prev-close-date:TCS", "market:latest-price:TCS",
+                "market:prev-close:NSE:INFY", "market:prev-close-date:NSE:INFY", "market:latest-price:NSE:INFY",
+                "market:prev-close:BSE:INFY", "market:prev-close-date:BSE:INFY", "market:latest-price:BSE:INFY",
+                "market:prev-close:INFY", "market:prev-close-date:INFY", "market:latest-price:INFY");
+        when(values.multiGet(keys)).thenReturn(Arrays.asList(
+                null, null, null,
+                null, null, null,
+                "2400", today, null,
+                null, null, null,
+                null, null, null,
+                "1500", today, null));
         MarketDataCacheService cache = new MarketDataCacheService(
                 mock(StockCacheService.class), new ObjectMapper(), redis, null, null, null);
 

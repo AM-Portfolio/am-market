@@ -102,14 +102,19 @@ public class StockRedisCache {
             for (int i = 0; i < stockBarsList.size(); i += chunkSize) {
                 List<StockBars> chunk = stockBarsList.subList(i, Math.min(i + chunkSize, stockBarsList.size()));
 
+                int[] queuedCommands = {0};
                 List<Object> replies = redisTemplate.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
                     for (StockBars stockBars : chunk) {
-                        String symbol = stockBars.getSymbol();
-                        String interval = stockBars.getInterval();
-                        String date = stockBars.getStartDate();
-                        List<OHLCV> bars = stockBars.getBars();
+                        String symbol = stockBars == null ? null : stockBars.getSymbol();
 
                         try {
+                            if (stockBars == null) {
+                                log.warn("saveIntradayBars", "Skipping null StockBars entry in pipeline");
+                                continue;
+                            }
+                            String interval = stockBars.getInterval();
+                            String date = stockBars.getStartDate();
+                            List<OHLCV> bars = stockBars.getBars();
                             validateInterval(interval);
 
                             String key = generateKey(INTRADAY_PREFIX, symbol, interval, date);
@@ -120,7 +125,17 @@ public class StockRedisCache {
                             byte[] keyBytes = redisTemplate.getStringSerializer().serialize(key);
                             byte[] valueBytes = redisTemplate.getStringSerializer().serialize(json);
 
+                            // Redis rejects SETEX when key/value is null or TTL is not positive.
+                            // Validate before queueing so one malformed symbol cannot poison the
+                            // whole pipeline and open the Redis circuit breaker.
+                            if (!isValidSetExCommand(keyBytes, valueBytes, ttlSeconds)) {
+                                log.warn("saveIntradayBars", "Skipping invalid Redis command for "
+                                        + symbol + " interval=" + interval + " date=" + date
+                                        + " ttlSeconds=" + ttlSeconds);
+                                continue;
+                            }
                             connection.setEx(keyBytes, ttlSeconds, valueBytes);
+                            queuedCommands[0]++;
 
                         } catch (Exception e) {
                             log.error("saveIntradayBars", "Error preparing micro-chunk batch for " + symbol + ": " + e.getMessage());
@@ -130,7 +145,7 @@ public class StockRedisCache {
                 });
                 // A disabled Redis guard or a skipped command can yield fewer replies
                 // without throwing. Only report a complete refill when every bar was accepted.
-                if (replies == null || replies.size() != chunk.size() || replies.contains(Boolean.FALSE)) {
+                if (replies == null || replies.size() != queuedCommands[0] || replies.contains(Boolean.FALSE)) {
                     complete = false;
                 }
             }
@@ -140,6 +155,11 @@ public class StockRedisCache {
             log.error("saveIntradayBars", "Batch save failed: " + e.getMessage());
             return false;
         }
+    }
+
+    /** Package-visible for focused tests; guards low-level SETEX inputs. */
+    static boolean isValidSetExCommand(byte[] key, byte[] value, long ttlSeconds) {
+        return key != null && key.length > 0 && value != null && value.length > 0 && ttlSeconds > 0;
     }
 
     /**
