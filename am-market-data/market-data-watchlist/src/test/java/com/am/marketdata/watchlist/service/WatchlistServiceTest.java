@@ -123,6 +123,21 @@ class WatchlistServiceTest {
     }
 
     @Test
+    void duplicateSymbolOnSameExchangeIsRejectedBeforeSave() {
+        Watchlist list = defaultWatchlist("wl-1");
+        when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(list));
+        when(watchlistItemRepository.countByWatchlistId("wl-1")).thenReturn(1L);
+        when(watchlistItemRepository.existsByWatchlistIdAndSymbolAndExchange("wl-1", "TCS", "NSE"))
+                .thenReturn(true);
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> watchlistService.addStockToWatchlist(userId, "wl-1", "NSE:TCS"));
+
+        assertTrue(error.getMessage().contains("already in this watchlist"));
+        verify(watchlistItemRepository, never()).save(any(WatchlistItem.class));
+    }
+
+    @Test
     void repeatedNsePrefixIsCanonicalized() {
         Watchlist list = defaultWatchlist("wl-1");
         when(watchlistRepository.findByUserIdAndId(userId, "wl-1")).thenReturn(Optional.of(list));

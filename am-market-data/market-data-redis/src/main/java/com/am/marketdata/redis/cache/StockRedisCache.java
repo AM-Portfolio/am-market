@@ -93,43 +93,73 @@ public class StockRedisCache {
             return false;
         }
 
+        // Use configured micro-chunk size (default to 50 if invalid value provided)
+        int chunkSize = intradayBatchChunkSize > 0 ? intradayBatchChunkSize : 50;
+
         try {
             boolean complete = true;
-            for (StockBars stockBars : stockBarsList) {
-                if (stockBars == null || stockBars.getSymbol() == null || stockBars.getStartDate() == null) {
-                    complete = false;
-                    continue;
-                }
-                String symbol = stockBars.getSymbol();
-                String interval = stockBars.getInterval();
-                String date = stockBars.getStartDate();
-                List<OHLCV> bars = stockBars.getBars();
+            // Divide the total symbol list into micro-chunks (e.g., 50 items per pipeline flush)
+            for (int i = 0; i < stockBarsList.size(); i += chunkSize) {
+                List<StockBars> chunk = stockBarsList.subList(i, Math.min(i + chunkSize, stockBarsList.size()));
 
-                try {
-                    validateInterval(interval);
+                int[] queuedCommands = {0};
+                List<Object> replies = redisTemplate.executePipelined((org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
+                    for (StockBars stockBars : chunk) {
+                        String symbol = stockBars == null ? null : stockBars.getSymbol();
 
-                    String key = generateKey(INTRADAY_PREFIX, symbol, interval, date);
-                    String json = redisObjectMapper.writeValueAsString(bars);
-                    long ttlSeconds = calculateIntradayTtl(date);
-                    if (ttlSeconds <= 0) {
-                        ttlSeconds = 3600L;
+                        try {
+                            if (stockBars == null) {
+                                log.warn("saveIntradayBars", "Skipping null StockBars entry in pipeline");
+                                continue;
+                            }
+                            String interval = stockBars.getInterval();
+                            String date = stockBars.getStartDate();
+                            List<OHLCV> bars = stockBars.getBars();
+                            validateInterval(interval);
+
+                            String key = generateKey(INTRADAY_PREFIX, symbol, interval, date);
+                            String json = redisObjectMapper.writeValueAsString(bars);
+                            long ttlSeconds = calculateIntradayTtl(date);
+
+                            // Convert strings to bytes for low-level Redis connection access
+                            byte[] keyBytes = redisTemplate.getStringSerializer().serialize(key);
+                            byte[] valueBytes = redisTemplate.getStringSerializer().serialize(json);
+
+                            // Redis rejects SETEX when key/value is null or TTL is not positive.
+                            // Validate before queueing so one malformed symbol cannot poison the
+                            // whole pipeline and open the Redis circuit breaker.
+                            if (!isValidSetExCommand(keyBytes, valueBytes, ttlSeconds)) {
+                                log.warn("saveIntradayBars", "Skipping invalid Redis command for "
+                                        + symbol + " interval=" + interval + " date=" + date
+                                        + " ttlSeconds=" + ttlSeconds);
+                                continue;
+                            }
+                            connection.setEx(keyBytes, ttlSeconds, valueBytes);
+                            queuedCommands[0]++;
+
+                        } catch (Exception e) {
+                            log.error("saveIntradayBars", "Error preparing micro-chunk batch for " + symbol + ": " + e.getMessage());
+                        }
                     }
-
-                    if (key != null && !key.isEmpty() && json != null && !json.isEmpty() && ttlSeconds > 0) {
-                        redisTemplate.opsForValue().set(key, json, ttlSeconds, TimeUnit.SECONDS);
-                    } else {
-                        complete = false;
-                    }
-                } catch (Exception e) {
+                    return null;
+                });
+                // A disabled Redis guard or a skipped command can yield fewer replies
+                // without throwing. Only report a complete refill when every bar was accepted.
+                if (replies == null || replies.size() != queuedCommands[0] || replies.contains(Boolean.FALSE)) {
                     complete = false;
-                    log.error("saveIntradayBars", "Error saving intraday bars for " + symbol + ": " + e.getMessage());
                 }
             }
+            
             return complete;
         } catch (Exception e) {
-            log.error("saveIntradayBars", "Failed saving intraday bars: " + e.getMessage());
+            log.error("saveIntradayBars", "Batch save failed: " + e.getMessage());
             return false;
         }
+    }
+
+    /** Package-visible for focused tests; guards low-level SETEX inputs. */
+    static boolean isValidSetExCommand(byte[] key, byte[] value, long ttlSeconds) {
+        return key != null && key.length > 0 && value != null && value.length > 0 && ttlSeconds > 0;
     }
 
     /**
@@ -157,9 +187,6 @@ public class StockRedisCache {
 
             // Calculate TTL: end of day + 4 hours
             long ttlSeconds = calculateIntradayTtl(date);
-            if (ttlSeconds <= 0) {
-                ttlSeconds = 3600L;
-            }
 
             redisTemplate.opsForValue().set(key, json, ttlSeconds, TimeUnit.SECONDS);
             return true;
@@ -197,40 +224,53 @@ public class StockRedisCache {
         }
 
         try {
-            int savedCount = 0;
-            for (StockBars stockBars : stockBarsList) {
-                if (stockBars == null || stockBars.getSymbol() == null || stockBars.getInterval() == null) {
-                    continue;
-                }
-                String symbol = stockBars.getSymbol().trim();
-                String interval = stockBars.getInterval().trim().toUpperCase(Locale.ROOT);
-                if (symbol.isEmpty() || interval.isEmpty()) continue;
-                List<OHLCV> bars = stockBars.getBars();
+            // RedisConnection#setEx is a write-only command and does not
+            // produce a per-command result in Spring's pipelined callback.
+            // Count commands queued instead of treating an empty result list
+            // as a failed write (which caused index caches to be reported as
+            // unsuccessful even though the pipeline had valid commands).
+            int[] queuedWrites = { 0 };
+            List<Object> pipelineResults = redisTemplate.executePipelined(
+                    (org.springframework.data.redis.core.RedisCallback<Object>) connection -> {
+                for (StockBars stockBars : stockBarsList) {
+                    if (stockBars == null || stockBars.getSymbol() == null || stockBars.getInterval() == null) {
+                        continue;
+                    }
+                    String symbol = stockBars.getSymbol().trim();
+                    String interval = stockBars.getInterval().trim().toUpperCase(Locale.ROOT);
+                    if (symbol.isEmpty() || interval.isEmpty()) continue;
+                    List<OHLCV> bars = stockBars.getBars();
 
-                if (bars == null || bars.isEmpty()) continue;
+                    if (bars == null || bars.isEmpty()) continue;
 
-                for (OHLCV bar : bars) {
-                    try {
-                        if (bar == null || bar.getTime() == null) continue;
-                        String barDate = bar.getTime().toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE);
-                        String key = generateKey(HISTORICAL_PREFIX, symbol, interval, barDate);
+                    for (OHLCV bar : bars) {
+                        try {
+                            if (bar == null || bar.getTime() == null) continue;
+                            String barDate = bar.getTime().toLocalDate().format(DateTimeFormatter.ISO_LOCAL_DATE);
+                            String key = generateKey(HISTORICAL_PREFIX, symbol, interval, barDate);
+                            
+                            String json = redisObjectMapper.writeValueAsString(bar);
+                            long ttlSeconds = historicalTtlSeconds > 0 ? historicalTtlSeconds : 86400L;
 
-                        String json = redisObjectMapper.writeValueAsString(bar);
-                        long ttlSeconds = historicalTtlSeconds > 0 ? historicalTtlSeconds : 86400L;
+                            byte[] keyBytes = redisTemplate.getStringSerializer().serialize(key);
+                            byte[] valueBytes = redisTemplate.getStringSerializer().serialize(json);
+                            if (keyBytes == null || keyBytes.length == 0 || valueBytes == null || valueBytes.length == 0) continue;
 
-                        if (key != null && !key.isEmpty() && json != null && !json.isEmpty() && ttlSeconds > 0) {
-                            redisTemplate.opsForValue().set(key, json, ttlSeconds, TimeUnit.SECONDS);
-                            savedCount++;
+                            connection.setEx(keyBytes, ttlSeconds, valueBytes);
+                            queuedWrites[0]++;
+                        } catch (Exception e) {
+                            log.error("saveHistoricalBar", "Error processing bar for " + symbol + ": " + e.getMessage());
                         }
-                    } catch (Exception e) {
-                        log.error("saveHistoricalBar", "Error saving historical bar for " + symbol + ": " + e.getMessage());
                     }
                 }
-            }
+                return null;
+            });
 
-            if (savedCount == 0) {
+            // A write-only Redis pipeline legitimately has no result objects.
+            // The queued command count is the success signal here.
+            if (queuedWrites[0] == 0) {
                 redisCircuitBreaker.recordSuccess();
-                log.warn("saveHistoricalBar", "Historical cache queued no valid Redis writes");
+                log.warn("saveHistoricalBar", "Historical cache pipeline queued no valid Redis writes");
                 return false;
             }
 
@@ -238,7 +278,7 @@ public class StockRedisCache {
             return true;
         } catch (Exception e) {
             redisCircuitBreaker.recordFailure("historical-write", e);
-            log.error("saveHistoricalBar", "Failed saving historical bars: " + e.getMessage());
+            log.error("saveHistoricalBar", "Batch save failed", e);
             return false;
         }
     }

@@ -18,6 +18,7 @@ import com.am.marketdata.service.SmartStockService;
 import com.am.marketdata.api.service.MarketDataFetchService;
 import com.am.marketdata.api.service.StockIndicesService;
 import org.junit.jupiter.api.Test;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -35,6 +36,41 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class MarketAnalyticsServiceMoversTest {
+
+    @Test
+    void identicalNonRefreshCallsUseResponseCacheOnSecondCall() throws Exception {
+        StockIndicesService indicesService = mock(StockIndicesService.class);
+        SecurityService securityService = mock(SecurityService.class);
+        MarketDataFetchService marketDataFetchService = mock(MarketDataFetchService.class);
+        StockIndicesMarketData index = mock(StockIndicesMarketData.class);
+        StockData member = mock(StockData.class);
+        when(member.getSymbol()).thenReturn("TCS");
+        when(indicesService.getLatestIndexData("NIFTY 50")).thenReturn(index);
+        when(index.getData()).thenReturn(List.of(member));
+
+        StockDataEnricher enricher = spy(new StockDataEnricher(mock(SmartStockService.class)));
+        doReturn(List.of(new EnrichedStockData(member,
+                OHLCQuote.builder().lastPrice(110).previousClose(100).build())))
+                .when(enricher).enrichWithPrices(anyList(), eq(TimeFrame.DAY), eq(false));
+
+        AnalysisRedisCache cache = mock(AnalysisRedisCache.class);
+        ObjectMapper mapper = new ObjectMapper();
+        when(cache.normalizeIndexSymbol(anyString())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(cache.getRedisObjectMapper()).thenReturn(mapper);
+        String keyJson = mapper.writeValueAsString(TopMoversResponse.builder()
+                .gainers(List.of()).losers(List.of()).build());
+        when(cache.getMoversRawJson(eq("NIFTY 50"), eq("1D"), eq(10), eq("all"), eq(false)))
+                .thenReturn(null, keyJson);
+
+        MarketAnalyticsService service = new MarketAnalyticsService(
+                indicesService, securityService, enricher, marketDataFetchService, cache);
+
+        service.getMoversUnified(10, "NIFTY 50", TimeFrame.DAY, false);
+        service.getMoversUnified(10, "NIFTY 50", TimeFrame.DAY, false);
+
+        verify(enricher, times(1)).enrichWithPrices(anyList(), eq(TimeFrame.DAY), eq(false));
+        verify(cache, times(2)).getMoversRawJson("NIFTY 50", "1D", 10, "all", false);
+    }
 
     @Test
     void unchangedStocksAreNotReturnedAsBothGainersAndLosers() {
