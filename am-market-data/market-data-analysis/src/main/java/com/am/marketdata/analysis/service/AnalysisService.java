@@ -229,13 +229,18 @@ public class AnalysisService {
 
         LocalDate fetchFrom = from.minusDays(7);
 
+        // Calendar heatmap history uses a separate index measurement. Resolve the
+        // symbol here so an index such as NIFTY 50 never falls through to the
+        // equity Influx measurement and its 15s timeout/provider fallback.
+        boolean isIndexSymbol = marketDataService.isIndexSymbol(symbol);
         HistoricalData data = marketDataService.getHistoricalData(symbol,
                 java.sql.Date.valueOf(fetchFrom),
                 java.sql.Date.valueOf(to),
                 TimeFrame.DAY,
                 true,
                 null,
-                null);
+                null,
+                isIndexSymbol);
 
         Map<String, Map<Integer, Double>> responseData = new LinkedHashMap<>();
         for (Month m : Month.values()) {

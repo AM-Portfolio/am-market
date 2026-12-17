@@ -74,6 +74,7 @@ public class MarketDataService {
 
     private final FlowLogger flowLogger;
     private final StockIndicesMarketDataService stockIndicesService;
+    private final IndexSymbolRegistry indexSymbolRegistry;
     private final MarketHoursService marketHoursService;
     private final MarketDataCacheService cacheService;
 
@@ -86,7 +87,8 @@ public class MarketDataService {
             StockIndicesMarketDataService stockIndicesService,
             java.util.Optional<FlowLogger> flowLogger,
             java.util.Optional<MarketHoursService> marketHoursService,
-            @org.springframework.beans.factory.annotation.Qualifier("serviceModuleMarketDataCacheService") MarketDataCacheService cacheService) {
+            @org.springframework.beans.factory.annotation.Qualifier("serviceModuleMarketDataCacheService") MarketDataCacheService cacheService,
+            IndexSymbolRegistry indexSymbolRegistry) {
         this.providerFactory = providerFactory;
         this.instrumentService = instrumentService;
         this.meterRegistry = meterRegistry;
@@ -96,6 +98,7 @@ public class MarketDataService {
         this.marketDataRetrievalUtil = marketDataRetrievalUtil;
         this.producer = producer != null ? producer.orElse(null) : null;
         this.stockIndicesService = stockIndicesService;
+        this.indexSymbolRegistry = indexSymbolRegistry;
         this.flowLogger = flowLogger != null ? flowLogger.orElse(null) : null;
         this.marketHoursService = marketHoursService != null ? marketHoursService.orElse(null) : null;
         this.cacheService = cacheService;
@@ -112,7 +115,22 @@ public class MarketDataService {
             MarketDataCacheService cacheService) {
         this(providerFactory, instrumentService, meterRegistry, instrumentMapper, genericMapper,
              persistenceService, marketDataRetrievalUtil, producer, stockIndicesService,
-             java.util.Optional.ofNullable(flowLogger), marketHoursService, cacheService);
+             java.util.Optional.ofNullable(flowLogger), marketHoursService, cacheService, null);
+    }
+
+    /** Compatibility constructor retained for focused unit tests and non-Spring callers. */
+    public MarketDataService(MarketDataProviderFactory providerFactory, InstrumentService instrumentService,
+            MeterRegistry meterRegistry, InstrumentMapper instrumentMapper,
+            MarketDataGenericMapper genericMapper, MarketDataPersistenceService persistenceService,
+            MarketDataRetrievalUtil marketDataRetrievalUtil,
+            java.util.Optional<com.am.marketdata.service.kafka.producer.MarketDataProducer> producer,
+            StockIndicesMarketDataService stockIndicesService,
+            java.util.Optional<FlowLogger> flowLogger,
+            java.util.Optional<MarketHoursService> marketHoursService,
+            @org.springframework.beans.factory.annotation.Qualifier("serviceModuleMarketDataCacheService") MarketDataCacheService cacheService) {
+        this(providerFactory, instrumentService, meterRegistry, instrumentMapper, genericMapper,
+                persistenceService, marketDataRetrievalUtil, producer, stockIndicesService,
+                flowLogger, marketHoursService, cacheService, null);
     }
 
     private String resolveProviderName(String providerName) {
@@ -153,6 +171,10 @@ public class MarketDataService {
 
         final String indexLookup = lookup;
         try {
+            if (indexSymbolRegistry != null
+                    && !indexSymbolRegistry.resolveKnownIndexNames(Collections.singleton(indexLookup)).isEmpty()) {
+                return true;
+            }
             List<com.am.common.investment.model.stockindice.StockIndicesMarketData> matches =
                     stockIndicesService.findByIndexSymbols(Collections.singleton(indexLookup));
             return matches != null && matches.stream()
