@@ -64,6 +64,13 @@ public class StreamerManager implements StreamerListener {
     private final Executor cacheBackfillExecutor;
     private final java.util.concurrent.ConcurrentHashMap<String, Double> livePrevCloseState = new java.util.concurrent.ConcurrentHashMap<>();
     private final UpstoxV3FeedConverter v3FeedConverter;
+    // Optional so existing deployments without Influx remain stream-safe.
+    private com.am.marketdata.service.StockDepthCheckpointService depthCheckpointService;
+
+    @Autowired(required = false)
+    void setDepthCheckpointService(com.am.marketdata.service.StockDepthCheckpointService service) {
+        this.depthCheckpointService = service;
+    }
 
     @Value("${market.websocket.reconnect-initial-delay-ms:5000}")
     private long reconnectInitialDelayMs;
@@ -635,6 +642,9 @@ public class StreamerManager implements StreamerListener {
                     String symbol = entry.getKey();
                     OHLCQuote quote = entry.getValue();
                     if (quote != null) {
+                        if (depthCheckpointService != null) {
+                            depthCheckpointService.capture(symbol, quote);
+                        }
                         // ---------------------------------------------------------
                         // GLOBAL INDEX ROUTING
                         // If the instrument key is a GLOBAL_* key (from Upstox Global
