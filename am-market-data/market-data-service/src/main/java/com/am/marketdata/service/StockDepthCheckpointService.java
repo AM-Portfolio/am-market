@@ -7,6 +7,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.influxdb.client.InfluxDBClient;
 import com.influxdb.client.domain.WritePrecision;
 import com.influxdb.client.write.Point;
+import com.influxdb.query.FluxRecord;
+import com.influxdb.query.FluxTable;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
@@ -164,6 +166,75 @@ public class StockDepthCheckpointService {
 
     private static String valueOrUnknown(String value) {
         return value == null || value.isBlank() ? "UNKNOWN" : value;
+    }
+
+    public Map<String, Object> getLatestOptionChainSnapshot(String underlyingSymbol, String formattedExpiry) {
+        if (underlyingSymbol == null || underlyingSymbol.isBlank()) {
+            return java.util.Collections.emptyMap();
+        }
+        InfluxDBClient client = influxClient.getIfAvailable();
+        InfluxDBConfig config = influxConfig.getIfAvailable();
+        if (client == null || config == null || config.getBucket() == null || config.getOrg() == null) {
+            return java.util.Collections.emptyMap();
+        }
+
+        try {
+            String sanitizedUnderlying = underlyingSymbol.replace("\"", "");
+            StringBuilder flux = new StringBuilder();
+            flux.append("from(bucket: \"").append(config.getBucket()).append("\") ");
+            flux.append("|> range(start: -7d) ");
+            flux.append("|> filter(fn: (r) => r._measurement == \"fno_market_1m\" and r.underlying == \"")
+                    .append(sanitizedUnderlying).append("\") ");
+            if (formattedExpiry != null && !formattedExpiry.isBlank()) {
+                flux.append("|> filter(fn: (r) => r.expiry == \"")
+                        .append(formattedExpiry.replace("\"", "")).append("\") ");
+            }
+            flux.append("|> last()");
+
+            java.util.List<FluxTable> tables = client.getQueryApi().query(flux.toString(), config.getOrg());
+            if (tables == null || tables.isEmpty()) {
+                return java.util.Collections.emptyMap();
+            }
+
+            Map<String, Map<String, Object>> byInstrument = new java.util.LinkedHashMap<>();
+            for (FluxTable table : tables) {
+                for (FluxRecord record : table.getRecords()) {
+                    Object keyObj = record.getValueByKey("instrumentKey");
+                    String instrumentKey = keyObj != null ? keyObj.toString() : null;
+                    if (instrumentKey == null || instrumentKey.isBlank()) {
+                        continue;
+                    }
+                    Map<String, Object> row = byInstrument.computeIfAbsent(instrumentKey, k -> {
+                        Map<String, Object> map = new java.util.LinkedHashMap<>();
+                        map.put("instrumentKey", k);
+                        map.put("underlying", record.getValueByKey("underlying"));
+                        map.put("expiry", record.getValueByKey("expiry"));
+                        map.put("strike", record.getValueByKey("strike"));
+                        map.put("optionType", record.getValueByKey("optionType"));
+                        return map;
+                    });
+                    if (record.getField() != null && record.getValue() != null) {
+                        row.put(record.getField(), record.getValue());
+                    }
+                }
+            }
+
+            if (byInstrument.isEmpty()) {
+                return java.util.Collections.emptyMap();
+            }
+
+            Map<String, Object> result = new java.util.LinkedHashMap<>();
+            result.put("underlying", underlyingSymbol);
+            if (formattedExpiry != null) {
+                result.put("expiry", formattedExpiry);
+            }
+            result.put("source", "fno_market_1m");
+            result.put("contracts", new ArrayList<>(byInstrument.values()));
+            return result;
+        } catch (Exception e) {
+            log.warn("Failed to query fno_market_1m fallback for underlying={}: {}", underlyingSymbol, e.getMessage());
+            return java.util.Collections.emptyMap();
+        }
     }
 
     private record Snapshot(String symbol, double lastPrice, Instant priceTime,

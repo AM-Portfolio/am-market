@@ -89,6 +89,7 @@ public class KafkaProperties {
 
     public static class TopicProperties {
         private String stockPrice;
+        private String derivativePrice;
         private String nseIndices;
         private String stockIndices;
         private String stockBoardOfDirectors;
@@ -105,6 +106,14 @@ public class KafkaProperties {
 
         public void setStockPrice(String stockPrice) {
             this.stockPrice = stockPrice;
+        }
+
+        public String getDerivativePrice() {
+            return derivativePrice;
+        }
+
+        public void setDerivativePrice(String derivativePrice) {
+            this.derivativePrice = derivativePrice;
         }
 
         public String getNseIndices() {

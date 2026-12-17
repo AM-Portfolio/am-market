@@ -76,6 +76,9 @@ public class MarketDataService {
     private final StockIndicesMarketDataService stockIndicesService;
     private final IndexSymbolRegistry indexSymbolRegistry;
     private final MarketHoursService marketHoursService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private StockDepthCheckpointService stockDepthCheckpointService;
     private final MarketDataCacheService cacheService;
 
     @Autowired
@@ -1191,17 +1194,25 @@ public class MarketDataService {
                 return freshData;
             }
 
-            // If empty response from provider, fall back to stale cache if available
+            // If empty response from provider, fall back to stale cache if available, then fno_market_1m
             Map<String, Object> stale = cacheService.getStaleOptionChain(underlyingSymbol, formattedExpiry);
-            return stale != null ? stale : Collections.emptyMap();
+            if (stale != null && !stale.isEmpty()) {
+                return stale;
+            }
+            return getFnoMarket1mFallback(underlyingSymbol, formattedExpiry);
 
         } catch (Exception e) {
             log.error("Error fetching option chain from provider={}: {}", provider, e.getMessage());
-            // Upstream failure resilience: Serve stale data tagged with isStale: true
+            // Upstream failure resilience: Serve stale data tagged with isStale: true, then fno_market_1m
             Map<String, Object> stale = cacheService.getStaleOptionChain(underlyingSymbol, formattedExpiry);
             if (stale != null && !stale.isEmpty()) {
                 log.warn("Serving stale fallback option chain for symbol={} due to upstream error", underlyingSymbol);
                 return stale;
+            }
+            Map<String, Object> influxFallback = getFnoMarket1mFallback(underlyingSymbol, formattedExpiry);
+            if (!influxFallback.isEmpty()) {
+                log.warn("Serving fno_market_1m fallback option chain for symbol={} due to upstream error", underlyingSymbol);
+                return influxFallback;
             }
             throw new RuntimeException("Failed to fetch option chain: " + e.getMessage(), e);
         } finally {
@@ -1209,5 +1220,13 @@ public class MarketDataService {
                 cacheService.releaseOptionChainLock(underlyingSymbol, formattedExpiry);
             }
         }
+    }
+
+    private Map<String, Object> getFnoMarket1mFallback(String underlyingSymbol, String formattedExpiry) {
+        if (stockDepthCheckpointService == null) {
+            return Collections.emptyMap();
+        }
+        Map<String, Object> snapshot = stockDepthCheckpointService.getLatestOptionChainSnapshot(underlyingSymbol, formattedExpiry);
+        return snapshot != null ? snapshot : Collections.emptyMap();
     }
 }
