@@ -83,6 +83,15 @@ public class UpstoxV3FeedConverter {
         }
 
         OHLCQuote quote = new OHLCQuote();
+        // Keep the provider instrument identity on the normalized quote.  The
+        // display symbol is not unique for derivatives (multiple expiries and
+        // strikes can share it), so downstream caches/relays must key by this
+        // exact Upstox instrument key when it is available.
+        quote.setInstrumentKey(instrumentKey);
+        if (instrumentKey != null) {
+            int separator = instrumentKey.indexOf('|');
+            quote.setSegment(separator > 0 ? instrumentKey.substring(0, separator) : null);
+        }
 
         try {
             // Upstox uses marketFF for equities and indexFF for indices. Both
