@@ -74,7 +74,11 @@ public class MarketDataService {
 
     private final FlowLogger flowLogger;
     private final StockIndicesMarketDataService stockIndicesService;
+    private final IndexSymbolRegistry indexSymbolRegistry;
     private final MarketHoursService marketHoursService;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private StockDepthCheckpointService stockDepthCheckpointService;
     private final MarketDataCacheService cacheService;
 
     @Autowired
@@ -86,7 +90,8 @@ public class MarketDataService {
             StockIndicesMarketDataService stockIndicesService,
             java.util.Optional<FlowLogger> flowLogger,
             java.util.Optional<MarketHoursService> marketHoursService,
-            @org.springframework.beans.factory.annotation.Qualifier("serviceModuleMarketDataCacheService") MarketDataCacheService cacheService) {
+            @org.springframework.beans.factory.annotation.Qualifier("serviceModuleMarketDataCacheService") MarketDataCacheService cacheService,
+            IndexSymbolRegistry indexSymbolRegistry) {
         this.providerFactory = providerFactory;
         this.instrumentService = instrumentService;
         this.meterRegistry = meterRegistry;
@@ -96,6 +101,7 @@ public class MarketDataService {
         this.marketDataRetrievalUtil = marketDataRetrievalUtil;
         this.producer = producer != null ? producer.orElse(null) : null;
         this.stockIndicesService = stockIndicesService;
+        this.indexSymbolRegistry = indexSymbolRegistry;
         this.flowLogger = flowLogger != null ? flowLogger.orElse(null) : null;
         this.marketHoursService = marketHoursService != null ? marketHoursService.orElse(null) : null;
         this.cacheService = cacheService;
@@ -112,7 +118,22 @@ public class MarketDataService {
             MarketDataCacheService cacheService) {
         this(providerFactory, instrumentService, meterRegistry, instrumentMapper, genericMapper,
              persistenceService, marketDataRetrievalUtil, producer, stockIndicesService,
-             java.util.Optional.ofNullable(flowLogger), marketHoursService, cacheService);
+             java.util.Optional.ofNullable(flowLogger), marketHoursService, cacheService, null);
+    }
+
+    /** Compatibility constructor retained for focused unit tests and non-Spring callers. */
+    public MarketDataService(MarketDataProviderFactory providerFactory, InstrumentService instrumentService,
+            MeterRegistry meterRegistry, InstrumentMapper instrumentMapper,
+            MarketDataGenericMapper genericMapper, MarketDataPersistenceService persistenceService,
+            MarketDataRetrievalUtil marketDataRetrievalUtil,
+            java.util.Optional<com.am.marketdata.service.kafka.producer.MarketDataProducer> producer,
+            StockIndicesMarketDataService stockIndicesService,
+            java.util.Optional<FlowLogger> flowLogger,
+            java.util.Optional<MarketHoursService> marketHoursService,
+            @org.springframework.beans.factory.annotation.Qualifier("serviceModuleMarketDataCacheService") MarketDataCacheService cacheService) {
+        this(providerFactory, instrumentService, meterRegistry, instrumentMapper, genericMapper,
+                persistenceService, marketDataRetrievalUtil, producer, stockIndicesService,
+                flowLogger, marketHoursService, cacheService, null);
     }
 
     private String resolveProviderName(String providerName) {
@@ -153,6 +174,10 @@ public class MarketDataService {
 
         final String indexLookup = lookup;
         try {
+            if (indexSymbolRegistry != null
+                    && !indexSymbolRegistry.resolveKnownIndexNames(Collections.singleton(indexLookup)).isEmpty()) {
+                return true;
+            }
             List<com.am.common.investment.model.stockindice.StockIndicesMarketData> matches =
                     stockIndicesService.findByIndexSymbols(Collections.singleton(indexLookup));
             return matches != null && matches.stream()
@@ -1169,17 +1194,25 @@ public class MarketDataService {
                 return freshData;
             }
 
-            // If empty response from provider, fall back to stale cache if available
+            // If empty response from provider, fall back to stale cache if available, then fno_market_1m
             Map<String, Object> stale = cacheService.getStaleOptionChain(underlyingSymbol, formattedExpiry);
-            return stale != null ? stale : Collections.emptyMap();
+            if (stale != null && !stale.isEmpty()) {
+                return stale;
+            }
+            return getFnoMarket1mFallback(underlyingSymbol, formattedExpiry);
 
         } catch (Exception e) {
             log.error("Error fetching option chain from provider={}: {}", provider, e.getMessage());
-            // Upstream failure resilience: Serve stale data tagged with isStale: true
+            // Upstream failure resilience: Serve stale data tagged with isStale: true, then fno_market_1m
             Map<String, Object> stale = cacheService.getStaleOptionChain(underlyingSymbol, formattedExpiry);
             if (stale != null && !stale.isEmpty()) {
                 log.warn("Serving stale fallback option chain for symbol={} due to upstream error", underlyingSymbol);
                 return stale;
+            }
+            Map<String, Object> influxFallback = getFnoMarket1mFallback(underlyingSymbol, formattedExpiry);
+            if (!influxFallback.isEmpty()) {
+                log.warn("Serving fno_market_1m fallback option chain for symbol={} due to upstream error", underlyingSymbol);
+                return influxFallback;
             }
             throw new RuntimeException("Failed to fetch option chain: " + e.getMessage(), e);
         } finally {
@@ -1187,5 +1220,13 @@ public class MarketDataService {
                 cacheService.releaseOptionChainLock(underlyingSymbol, formattedExpiry);
             }
         }
+    }
+
+    private Map<String, Object> getFnoMarket1mFallback(String underlyingSymbol, String formattedExpiry) {
+        if (stockDepthCheckpointService == null) {
+            return Collections.emptyMap();
+        }
+        Map<String, Object> snapshot = stockDepthCheckpointService.getLatestOptionChainSnapshot(underlyingSymbol, formattedExpiry);
+        return snapshot != null ? snapshot : Collections.emptyMap();
     }
 }

@@ -138,6 +138,15 @@ public class MarketDataPollingService {
     }
 
     public StreamConnectResponse initiateStream(StreamConnectRequest request) {
+        if (request != null && "UNSUBSCRIBE".equalsIgnoreCase(request.getAction())) {
+            Set<String> keys = resolveSymbols(request.getInstrumentKeys(), false);
+            streamerManager.unsubscribe(keys);
+            return StreamConnectResponse.builder()
+                    .status("SUCCESS")
+                    .message("Unsubscribed " + keys.size() + " instruments")
+                    .data(null)
+                    .build();
+        }
         boolean expandIndices = request.getExpandIndices() != null ? request.getExpandIndices() : false;
         Set<String> resolvedSymbols = resolveSymbols(request.getInstrumentKeys(), expandIndices);
 

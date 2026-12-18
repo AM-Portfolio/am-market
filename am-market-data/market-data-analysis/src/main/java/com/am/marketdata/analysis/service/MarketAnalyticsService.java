@@ -212,6 +212,13 @@ public class MarketAnalyticsService {
 
             filterChartPoints(response, range, rangeKey, targetDate, from);
 
+            // After the exchange close, overlay only a verified same-session
+            // settled quote. This keeps the provisional 15:30 candle out of
+            // the chart without mutating the historical database.
+            if (isAfterEod(targetDate, istNow)) {
+                applySettledCloseOverlay(response, canonicalSymbols, isIndexSymbol, targetDate, rangeKey);
+            }
+
             int minPoints = isSessionMature ? 25 : 2;
             if ("1D".equalsIgnoreCase(rangeKey) && response != null && response.getData() != null
                     && response.getData().values().stream().anyMatch(
@@ -452,17 +459,117 @@ public class MarketAnalyticsService {
     }
 
     private long calculateChartTtlSeconds(String rangeKey) {
-        boolean isIntraday = Set.of("10M", "15M", "30M", "1H", "4H", "1D").contains(rangeKey);
-        if (!isIntraday) {
+        java.time.ZoneId ist = java.time.ZoneId.of("Asia/Kolkata");
+        java.time.ZonedDateTime nowIst = java.time.ZonedDateTime.now(ist);
+        boolean tradingDay = isTradingSessionDay(nowIst.toLocalDate());
+        return calculateChartTtlSeconds(rangeKey, nowIst, tradingDay);
+    }
+
+    /**
+     * Keeps chart cache fresh while the NSE session is moving, but avoids
+     * repeated overnight/weekend Influx/provider reads for immutable data.
+     * The trading-day flag is supplied by the exchange calendar so holidays
+     * and special sessions do not get treated as ordinary weekdays.
+     */
+    static long calculateChartTtlSeconds(String rangeKey,
+            java.time.ZonedDateTime nowIst, boolean tradingDay) {
+        String normalizedRange = rangeKey == null ? "" : rangeKey.trim().toUpperCase(Locale.ROOT);
+        java.time.LocalTime time = nowIst.withZoneSameInstant(java.time.ZoneId.of("Asia/Kolkata")).toLocalTime();
+        if (!tradingDay) {
+            return 21600L;
+        }
+        if (!time.isBefore(java.time.LocalTime.of(15, 35))
+                && time.isBefore(java.time.LocalTime.of(16, 15))) {
             return 300L;
         }
-        java.time.ZonedDateTime nowIst = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Kolkata"));
-        java.time.DayOfWeek day = nowIst.getDayOfWeek();
-        boolean isWeekday = day != java.time.DayOfWeek.SATURDAY && day != java.time.DayOfWeek.SUNDAY;
-        java.time.LocalTime time = nowIst.toLocalTime();
-        boolean isMarketHours = isWeekday && !time.isBefore(java.time.LocalTime.of(9, 15))
-                && !time.isAfter(java.time.LocalTime.of(15, 35));
-        return isMarketHours ? 15L : 300L;
+        boolean marketHours = !time.isBefore(java.time.LocalTime.of(9, 15))
+                && !time.isAfter(java.time.LocalTime.of(15, 30));
+        if (!marketHours) {
+            return 21600L;
+        }
+        if ("1D".equals(normalizedRange)) {
+            return 60L;
+        }
+        if ("1W".equals(normalizedRange)) {
+            return 300L;
+        }
+        return 900L;
+    }
+
+    private boolean isTradingSessionDay(java.time.LocalDate date) {
+        if (marketCalendarService != null) {
+            try {
+                return marketCalendarService.getTimings("NSE", date).open();
+            } catch (RuntimeException ex) {
+                log.warn("getHistoricalCharts", "Calendar lookup failed for {}: {}", date, ex.getMessage());
+            }
+        }
+        java.time.DayOfWeek day = date.getDayOfWeek();
+        return day != java.time.DayOfWeek.SATURDAY && day != java.time.DayOfWeek.SUNDAY;
+    }
+
+    private boolean isAfterEod(java.time.LocalDate targetDate, java.time.ZonedDateTime nowIst) {
+        if (targetDate == null || !targetDate.equals(nowIst.toLocalDate())
+                || !isTradingSessionDay(targetDate)) {
+            return false;
+        }
+        return !nowIst.toLocalTime().isBefore(java.time.LocalTime.of(15, 35));
+    }
+
+    static boolean isSettledEodQuote(com.am.marketdata.common.model.OHLCQuote quote,
+            java.time.LocalDate targetDate) {
+        if (quote == null || targetDate == null || quote.getOhlc() == null
+                || quote.getOhlc().getClose() <= 0 || quote.getQuoteTradeDate() == null
+                || !targetDate.equals(quote.getQuoteTradeDate()) || quote.getQuoteTimestamp() == null) {
+            return false;
+        }
+        java.time.LocalTime quoteTime = quote.getQuoteTimestamp()
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toLocalTime();
+        return !quoteTime.isBefore(java.time.LocalTime.of(15, 35));
+    }
+
+    private void applySettledCloseOverlay(
+            com.am.marketdata.api.model.HistoricalDataResponseV1 response,
+            String canonicalSymbols, boolean isIndexSymbol,
+            java.time.LocalDate targetDate, String rangeKey) {
+        if (response == null || response.getData() == null || canonicalSymbols == null || canonicalSymbols.isBlank()) {
+            return;
+        }
+        try {
+            Set<String> requested = new LinkedHashSet<>(splitChartSymbols(canonicalSymbols));
+            Map<String, com.am.marketdata.common.model.OHLCQuote> quotes =
+                    marketDataFetchService.getOHLC(requested, isIndexSymbol,
+                            com.am.marketdata.common.model.TimeFrame.DAY, false);
+            if (quotes == null || quotes.isEmpty()) {
+                return;
+            }
+            java.time.LocalDateTime settledTime = targetDate.atTime(15, 35);
+            response.getData().forEach((symbol, historical) -> {
+                if (historical == null || historical.getDataPoints() == null) return;
+                com.am.marketdata.common.model.OHLCQuote quote = quotes.get(symbol);
+                if (quote == null) quote = quotes.get(canonicalizeIndexSymbol(symbol));
+                if (!isSettledEodQuote(quote, targetDate)) return;
+                double close = quote.getOhlc().getClose();
+                List<com.am.common.investment.model.historical.OHLCVTPoint> points = historical.getDataPoints();
+                com.am.common.investment.model.historical.OHLCVTPoint settledPoint = points.stream()
+                        .filter(p -> p != null && settledTime.equals(p.getTime()))
+                        .findFirst().orElse(null);
+                if (settledPoint == null) {
+                    settledPoint = com.am.common.investment.model.historical.OHLCVTPoint.builder()
+                            .time(settledTime).open(close).high(close).low(close).close(close).build();
+                    points.add(settledPoint);
+                } else {
+                    settledPoint.setClose(close);
+                }
+                if (!"1D".equalsIgnoreCase(rangeKey) && points.size() > 1) {
+                    points.get(points.size() - 1).setClose(close);
+                }
+            });
+        } catch (RuntimeException ex) {
+            // Settled close is an optional overlay; historical candles remain
+            // usable when the quote cache is temporarily unavailable.
+            log.warn("getHistoricalCharts", "Settled close overlay skipped: " + ex.getMessage());
+        }
     }
 
     private boolean isGlobalIndexSymbol(String symbol) {
