@@ -166,35 +166,6 @@ public class UpstoxV3FeedConverter {
                 quote.setQuoteTimestamp(Instant.ofEpochMilli(ltpc.getLtt()));
             }
 
-            if (marketLevel != null && marketLevel.getBidAskQuote() != null && !marketLevel.getBidAskQuote().isEmpty()) {
-                List<QuoteDepthLevel> buy = new ArrayList<>();
-                List<QuoteDepthLevel> sell = new ArrayList<>();
-                for (MarketUpdateV3.Quote level : marketLevel.getBidAskQuote()) {
-                    if (level == null) {
-                        continue;
-                    }
-                    // A missing side is represented by zero values; never
-                    // publish a synthetic zero-price order-book level.
-                    if (level.getBidP() > 0) {
-                        buy.add(QuoteDepthLevel.builder()
-                                .price(level.getBidP())
-                                .quantity(level.getBidQ())
-                                .build());
-                    }
-                    if (level.getAskP() > 0) {
-                        sell.add(QuoteDepthLevel.builder()
-                                .price(level.getAskP())
-                                .quantity(level.getAskQ())
-                                .build());
-                    }
-                }
-                if (!buy.isEmpty() || !sell.isEmpty()) {
-                    quote.setMarketDepth(QuoteDepth.builder().buy(buy).sell(sell).build());
-                    quote.setMarketDepthTimestamp(feedTimestamp);
-                    quote.setDepthInstrumentKey(instrumentKey);
-                }
-            }
-
             // OHLC is optional in some LTPC/index updates. Keep the LTP quote
             // rather than dropping the entire update when OHLC is absent.
             if (marketOHLC != null && marketOHLC.getOhlc() != null && !marketOHLC.getOhlc().isEmpty()) {

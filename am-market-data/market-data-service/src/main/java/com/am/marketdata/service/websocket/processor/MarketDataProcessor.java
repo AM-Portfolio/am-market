@@ -87,8 +87,10 @@ public class MarketDataProcessor {
             }
 
             // Also send to Ingestion topic for robust persistence (Streaming Injection)
-            marketDataProducer.ifPresent(producer -> producer.sendOHLCData(results,
-                    com.am.marketdata.common.model.TimeFrame.DAY, provider));
+            if (!equityResults.isEmpty()) {
+                marketDataProducer.ifPresent(producer -> producer.sendOHLCData(equityResults,
+                        com.am.marketdata.common.model.TimeFrame.DAY, provider));
+            }
 
             return results;
 

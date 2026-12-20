@@ -58,7 +58,9 @@ public class KafkaProducerService {
 
                 String topic = kafkaProperties.getTopics().getDerivativePrice();
                 if (topic == null || topic.isBlank()) {
-                        topic = kafkaProperties.getTopics().getStockPrice();
+                        log.error("Derivative price Kafka topic is not configured; skipping publish of {} derivative quotes",
+                                        derivativePrices.size());
+                        return;
                 }
                 derivativeProducer.sendEvent(event, topic, event.getEventType(), event.getTimestamp());
         }

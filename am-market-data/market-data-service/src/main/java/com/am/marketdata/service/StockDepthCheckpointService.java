@@ -133,6 +133,7 @@ public class StockDepthCheckpointService {
                         .addTag("segment", valueOrUnknown(quote.getSegment()))
                         .addTag("underlying", valueOrUnknown(quote.getUnderlying()))
                         .addTag("expiry", valueOrUnknown(quote.getExpiry()))
+                        .addTag("strike", quote.getStrike() != null ? String.valueOf(quote.getStrike()) : "UNKNOWN")
                         .addTag("option_type", valueOrUnknown(quote.getOptionType()))
                         .time(snapshot.providerTimestamp(), WritePrecision.NS)
                         .addField("last_price", quote.getLastPrice())
@@ -142,6 +143,10 @@ public class StockDepthCheckpointService {
                 if (quote.getVolume() != null) point.addField("volume", quote.getVolume());
                 if (quote.getOi() != null) point.addField("oi", quote.getOi());
                 if (quote.getPreviousOi() != null) point.addField("previous_oi", quote.getPreviousOi());
+                if (quote.getAveragePrice() != null) point.addField("average_price", quote.getAveragePrice());
+                if (quote.getTotalBuyQuantity() != null) point.addField("tbq", quote.getTotalBuyQuantity());
+                if (quote.getTotalSellQuantity() != null) point.addField("tsq", quote.getTotalSellQuantity());
+                if (quote.getPreviousClose() > 0) point.addField("previous_close", quote.getPreviousClose());
                 if (quote.getOhlc() != null) {
                     point.addField("open", quote.getOhlc().getOpen())
                             .addField("high", quote.getOhlc().getHigh())
@@ -199,7 +204,7 @@ public class StockDepthCheckpointService {
             Map<String, Map<String, Object>> byInstrument = new java.util.LinkedHashMap<>();
             for (FluxTable table : tables) {
                 for (FluxRecord record : table.getRecords()) {
-                    Object keyObj = record.getValueByKey("instrumentKey");
+                    Object keyObj = record.getValueByKey("instrument_key");
                     String instrumentKey = keyObj != null ? keyObj.toString() : null;
                     if (instrumentKey == null || instrumentKey.isBlank()) {
                         continue;
@@ -210,7 +215,7 @@ public class StockDepthCheckpointService {
                         map.put("underlying", record.getValueByKey("underlying"));
                         map.put("expiry", record.getValueByKey("expiry"));
                         map.put("strike", record.getValueByKey("strike"));
-                        map.put("optionType", record.getValueByKey("optionType"));
+                        map.put("optionType", record.getValueByKey("option_type"));
                         return map;
                     });
                     if (record.getField() != null && record.getValue() != null) {
