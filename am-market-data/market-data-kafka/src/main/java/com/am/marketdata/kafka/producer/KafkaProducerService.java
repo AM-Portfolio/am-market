@@ -58,9 +58,13 @@ public class KafkaProducerService {
 
                 String topic = kafkaProperties.getTopics().getDerivativePrice();
                 if (topic == null || topic.isBlank()) {
-                        log.error("Derivative price Kafka topic is not configured; skipping publish of {} derivative quotes",
-                                        derivativePrices.size());
-                        return;
+                        // am-gateway's KafkaRelayService listens on am-stock-price-update (KafkaTopics.STOCK_UPDATE)
+                        // and reads the separate `derivativePrices` JSON array, routing each item to /topic/fno/{instrumentKey}.
+                        // Use stockPrice (or am-stock-price-update) when derivativePrice is not explicitly configured.
+                        String stockTopic = kafkaProperties.getTopics().getStockPrice();
+                        topic = (stockTopic != null && !stockTopic.isBlank()) ? stockTopic : "am-stock-price-update";
+                        log.info("Derivative price topic not explicitly set; publishing {} derivative quotes to {} (derivativePrices envelope)",
+                                        derivativePrices.size(), topic);
                 }
                 derivativeProducer.sendEvent(event, topic, event.getEventType(), event.getTimestamp());
         }
