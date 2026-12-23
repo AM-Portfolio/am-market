@@ -14,6 +14,8 @@ import lombok.AllArgsConstructor;
 @com.fasterxml.jackson.annotation.JsonIgnoreProperties(ignoreUnknown = true)
 public class StreamConnectRequest {
     private List<String> instrumentKeys;
+    /** Optional lifecycle action; absent keeps the existing subscribe behavior. */
+    private String action;
     private String mode; // e.g., "FULL", "LTPC"
 
     @Builder.Default

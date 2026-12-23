@@ -10,6 +10,7 @@ import lombok.NoArgsConstructor;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Map;
 
 @Data
 @Builder
@@ -46,6 +47,17 @@ public class OHLCQuote {
     @com.fasterxml.jackson.annotation.JsonIgnore
     private java.time.LocalDateTime barTime;
     private LocalDate quoteTradeDate;
+
+    /** Optional derivative identity/metrics; absent for legacy equity/index quotes. */
+    private String instrumentKey;
+    private String segment;
+    private String underlying;
+    private String expiry;
+    private Double strike;
+    private String optionType;
+    private Long previousOi;
+    private Long lastTradedQuantity;
+    private Map<String, Double> greeks;
 
     @Data
     @Builder

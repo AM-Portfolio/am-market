@@ -76,9 +76,13 @@ public class AnalysisController {
         }
     }
 
+    @Operation(summary = "Get calendar heatmap",
+            description = "Returns daily percentage changes grouped by month for a symbol or configured market index.")
     @GetMapping("/heatmap/calendar")
     public ResponseEntity<CalendarHeatmapResponse> getCalendarHeatmap(
+            @Parameter(description = "Trading symbol or configured index name", example = "NIFTY 50")
             @RequestParam String symbol,
+            @Parameter(description = "Calendar year; defaults to the current year", example = "2024")
             @RequestParam(defaultValue = "-1") int year) {
 
         try (FlowSpan span = flowLogger.start("analysis.heatmap.calendar", "symbol", symbol, "year", year)) {
@@ -120,7 +124,7 @@ public class AnalysisController {
             @RequestParam(defaultValue = "10") int years,
             @RequestParam(defaultValue = "false") boolean detailed) {
 
-        return ResponseEntity.ok(analysisService.getHistoricalPerformance(symbol, years, detailed));
+        return ResponseEntity.ok(analysisService.getMonthlyPerformance(symbol, years, detailed));
     }
 
     @GetMapping("/heatmap")

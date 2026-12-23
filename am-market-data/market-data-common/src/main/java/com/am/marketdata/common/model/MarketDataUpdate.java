@@ -21,5 +21,7 @@ public class MarketDataUpdate {
         private Double previousClose;
         private Double change;
         private Double changePercent;
+        private QuoteDepth marketDepth;
+        private java.time.Instant marketDepthTimestamp;
     }
 }

@@ -80,8 +80,13 @@ public class StockCacheSymbolService {
      * Get bars for multiple symbols with cache statistics tracking
      */
     public Map<String, StockBars> getMultiSymbolBarsWithStats(List<String> symbols, String interval, String date) {
+        return getMultiSymbolBarsWithStats(symbols, interval, date, false);
+    }
+
+    public Map<String, StockBars> getMultiSymbolBarsWithStats(List<String> symbols, String interval, String date,
+            boolean sessionSnapshot) {
         // Use Redis's multi-key operation for better performance
-        Map<String, StockBars> result = stockRedisCache.getMultiSymbolBars(symbols, interval, date);
+        Map<String, StockBars> result = stockRedisCache.getMultiSymbolBars(symbols, interval, date, sessionSnapshot);
 
         // Update cache hit/miss statistics
         for (String symbol : symbols) {

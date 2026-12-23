@@ -69,12 +69,28 @@ public class MarketDataProcessor {
 
             // Publish to Kafka
             log.info("Processed {} quotes. Publishing to Kafka. Provider: {}", results.size(), provider);
-            List<EquityPrice> equityPrices = ohlcMapper.toEquityPriceList(results, provider);
-            kafkaProducerService.ifPresent(service -> service.sendEquityPriceUpdates(equityPrices));
+            Map<String, OHLCQuote> equityResults = new HashMap<>();
+            List<OHLCQuote> derivativeQuotes = new java.util.ArrayList<>();
+            for (Map.Entry<String, OHLCQuote> entry : results.entrySet()) {
+                if (isDerivativeQuote(entry.getKey(), entry.getValue())) {
+                    derivativeQuotes.add(entry.getValue());
+                } else {
+                    equityResults.put(entry.getKey(), entry.getValue());
+                }
+            }
+            if (!equityResults.isEmpty()) {
+                List<EquityPrice> equityPrices = ohlcMapper.toEquityPriceList(equityResults, provider);
+                kafkaProducerService.ifPresent(service -> service.sendEquityPriceUpdates(equityPrices));
+            }
+            if (!derivativeQuotes.isEmpty()) {
+                kafkaProducerService.ifPresent(service -> service.sendDerivativePriceUpdates(derivativeQuotes));
+            }
 
             // Also send to Ingestion topic for robust persistence (Streaming Injection)
-            marketDataProducer.ifPresent(producer -> producer.sendOHLCData(results,
-                    com.am.marketdata.common.model.TimeFrame.DAY, provider));
+            if (!equityResults.isEmpty()) {
+                marketDataProducer.ifPresent(producer -> producer.sendOHLCData(equityResults,
+                        com.am.marketdata.common.model.TimeFrame.DAY, provider));
+            }
 
             return results;
 
@@ -82,5 +98,16 @@ public class MarketDataProcessor {
             log.error("Error processing market update", e);
             return new HashMap<>();
         }
+    }
+
+    private boolean isDerivativeQuote(String key, OHLCQuote quote) {
+        String candidate = quote != null && quote.getSegment() != null ? quote.getSegment() : key;
+        if (candidate == null) {
+            return false;
+        }
+        return candidate.startsWith("NSE_FO")
+                || candidate.startsWith("BSE_FO")
+                || candidate.startsWith("MCX_FO")
+                || candidate.startsWith("NCDEX_FO");
     }
 }
