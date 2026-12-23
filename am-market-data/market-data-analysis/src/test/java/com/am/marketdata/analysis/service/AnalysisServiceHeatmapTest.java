@@ -25,6 +25,24 @@ import static org.mockito.Mockito.*;
 class AnalysisServiceHeatmapTest {
 
     @Test
+    void calendarHeatmapRoutesConfiguredIndexToIndexMeasurement() {
+        MarketDataService marketDataService = mock(MarketDataService.class);
+        AnalysisRedisCache analysisRedisCache = mock(AnalysisRedisCache.class);
+        AnalysisService service = new AnalysisService(marketDataService, analysisRedisCache);
+
+        when(analysisRedisCache.getHeatmap("NIFTY 50", 2024)).thenReturn(null);
+        when(marketDataService.isIndexSymbol("NIFTY 50")).thenReturn(true);
+        when(marketDataService.getHistoricalData(anyString(), any(java.sql.Date.class),
+                any(java.sql.Date.class), eq(TimeFrame.DAY), eq(true), isNull(), isNull(), eq(true)))
+                .thenReturn(HistoricalData.builder().dataPoints(List.of()).build());
+
+        service.getCalendarHeatmap("NIFTY 50", 2024);
+
+        verify(marketDataService).getHistoricalData(anyString(), any(java.sql.Date.class),
+                any(java.sql.Date.class), eq(TimeFrame.DAY), eq(true), isNull(), isNull(), eq(true));
+    }
+
+    @Test
     void interactiveHeatmapReadsCacheAndDatabaseOnly() {
         MarketDataService marketDataService = mock(MarketDataService.class);
         AnalysisRedisCache analysisRedisCache = mock(AnalysisRedisCache.class);

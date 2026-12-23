@@ -147,7 +147,7 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
                 java.time.LocalDate firstCandleDate = firstPointTime.toLocalDate();
                 java.time.LocalDate expectedStartDate = java.time.Instant.ofEpochMilli(validationStartMs)
                         .atZone(kolkataZone).toLocalDate();
-                missingEarlyData = firstCandleDate.isAfter(expectedStartDate);
+                missingEarlyData = isMissingDailyStart(firstCandleDate, expectedStartDate);
             } else if (isIntraday) {
                 missingEarlyData = false;
             } else {
@@ -305,7 +305,7 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
                     java.time.LocalDate firstCandleDate = firstPointTime.toLocalDate();
                     java.time.LocalDate expectedStartDate = java.time.Instant.ofEpochMilli(validationStartMs)
                             .atZone(kolkataZone).toLocalDate();
-                    missingEarlyData = firstCandleDate.isAfter(expectedStartDate);
+                    missingEarlyData = isMissingDailyStart(firstCandleDate, expectedStartDate);
                 } else if (isIntraday) {
                     missingEarlyData = false;
                 } else {
@@ -629,6 +629,17 @@ public class HistoricalDataRetriever extends AbstractMarketDataRetriever<String,
         
         java.time.LocalDateTime startDateTime = java.time.LocalDateTime.of(targetDate, java.time.LocalTime.of(9, 15));
         return startDateTime.atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toEpochMilli();
+    }
+
+    /**
+     * Daily history is validated against trading sessions, not calendar days.
+     * The first stored candle may therefore be after a weekend/holiday boundary;
+     * only a gap larger than the existing seven-day tolerance is incomplete.
+     */
+    static boolean isMissingDailyStart(java.time.LocalDate firstCandleDate,
+            java.time.LocalDate expectedStartDate) {
+        return firstCandleDate == null || expectedStartDate == null
+                || firstCandleDate.isAfter(expectedStartDate.plusDays(7));
     }
 
     private long getLastExpectedCandleTimeMs(long requestedToDateMs) {

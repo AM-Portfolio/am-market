@@ -4,6 +4,7 @@ import com.am.common.investment.model.board.BoardOfDirectors;
 import com.am.marketdata.common.model.events.BalanceSheetFinancialsUpdateEvent;
 import com.am.marketdata.common.model.events.BoardOfDirectorsUpdateEvent;
 import com.am.marketdata.common.model.events.CashFlowFinancialsUpdateEvent;
+import com.am.marketdata.common.model.events.DerivativePriceUpdateEvent;
 import com.am.marketdata.common.model.events.FactSheetFinancialsUpdateEvent;
 import com.am.marketdata.common.model.events.QuaterlyFinancialsUpdateEvent;
 import com.am.marketdata.common.model.events.StockProfitAndLossFinancialsUpdateEvent;
@@ -169,6 +170,11 @@ public class KafkaConfig {
 
     @Bean
     public BaseKafkaProducer<EquityPriceUpdateEvent> equityProducer() {
+        return new BaseKafkaProducer<>(kafkaTemplate());
+    }
+
+    @Bean
+    public BaseKafkaProducer<DerivativePriceUpdateEvent> derivativeProducer() {
         return new BaseKafkaProducer<>(kafkaTemplate());
     }
 

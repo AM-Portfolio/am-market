@@ -83,6 +83,15 @@ public class UpstoxV3FeedConverter {
         }
 
         OHLCQuote quote = new OHLCQuote();
+        // Keep the provider instrument identity on the normalized quote.  The
+        // display symbol is not unique for derivatives (multiple expiries and
+        // strikes can share it), so downstream caches/relays must key by this
+        // exact Upstox instrument key when it is available.
+        quote.setInstrumentKey(instrumentKey);
+        if (instrumentKey != null) {
+            int separator = instrumentKey.indexOf('|');
+            quote.setSegment(separator > 0 ? instrumentKey.substring(0, separator) : null);
+        }
 
         try {
             // Upstox uses marketFF for equities and indexFF for indices. Both
@@ -97,10 +106,36 @@ public class UpstoxV3FeedConverter {
             MarketUpdateV3.MarketOHLC marketOHLC = null;
             MarketUpdateV3.MarketLevel marketLevel = null;
             if (fullFeed.getMarketFF() != null) {
-                ltpc = fullFeed.getMarketFF().getLtpc();
-                marketOHLC = fullFeed.getMarketFF().getMarketOHLC();
-                quote.setVolume(fullFeed.getMarketFF().getVtt());
-                marketLevel = fullFeed.getMarketFF().getMarketLevel();
+                MarketUpdateV3.MarketFullFeed marketFF = fullFeed.getMarketFF();
+                ltpc = marketFF.getLtpc();
+                marketOHLC = marketFF.getMarketOHLC();
+                quote.setVolume(marketFF.getVtt());
+                if (marketFF.getAtp() > 0) {
+                    quote.setAveragePrice(marketFF.getAtp());
+                }
+                if (marketFF.getOi() > 0) {
+                    quote.setOi(Math.round(marketFF.getOi()));
+                }
+                if (marketFF.getTbq() > 0) {
+                    quote.setTotalBuyQuantity(marketFF.getTbq());
+                }
+                if (marketFF.getTsq() > 0) {
+                    quote.setTotalSellQuantity(marketFF.getTsq());
+                }
+                MarketUpdateV3.OptionGreeks optionGreeks = marketFF.getOptionGreeks();
+                if (optionGreeks != null) {
+                    Map<String, Double> greeks = new HashMap<>();
+                    greeks.put("delta", optionGreeks.getDelta());
+                    greeks.put("theta", optionGreeks.getTheta());
+                    greeks.put("gamma", optionGreeks.getGamma());
+                    greeks.put("vega", optionGreeks.getVega());
+                    greeks.put("rho", optionGreeks.getRho());
+                    if (marketFF.getIv() > 0) {
+                        greeks.put("iv", marketFF.getIv());
+                    }
+                    quote.setGreeks(greeks);
+                }
+                marketLevel = marketFF.getMarketLevel();
                 if (feedTimestamp != null && marketLevel != null) {
                     QuoteDepth depth = readDepth(marketLevel.getBidAskQuote());
                     if (depth != null) {
@@ -129,35 +164,6 @@ public class UpstoxV3FeedConverter {
             }
             if (ltpc.getLtt() > 0) {
                 quote.setQuoteTimestamp(Instant.ofEpochMilli(ltpc.getLtt()));
-            }
-
-            if (marketLevel != null && marketLevel.getBidAskQuote() != null && !marketLevel.getBidAskQuote().isEmpty()) {
-                List<QuoteDepthLevel> buy = new ArrayList<>();
-                List<QuoteDepthLevel> sell = new ArrayList<>();
-                for (MarketUpdateV3.Quote level : marketLevel.getBidAskQuote()) {
-                    if (level == null) {
-                        continue;
-                    }
-                    // A missing side is represented by zero values; never
-                    // publish a synthetic zero-price order-book level.
-                    if (level.getBidP() > 0) {
-                        buy.add(QuoteDepthLevel.builder()
-                                .price(level.getBidP())
-                                .quantity(level.getBidQ())
-                                .build());
-                    }
-                    if (level.getAskP() > 0) {
-                        sell.add(QuoteDepthLevel.builder()
-                                .price(level.getAskP())
-                                .quantity(level.getAskQ())
-                                .build());
-                    }
-                }
-                if (!buy.isEmpty() || !sell.isEmpty()) {
-                    quote.setMarketDepth(QuoteDepth.builder().buy(buy).sell(sell).build());
-                    quote.setMarketDepthTimestamp(feedTimestamp);
-                    quote.setDepthInstrumentKey(instrumentKey);
-                }
             }
 
             // OHLC is optional in some LTPC/index updates. Keep the LTP quote

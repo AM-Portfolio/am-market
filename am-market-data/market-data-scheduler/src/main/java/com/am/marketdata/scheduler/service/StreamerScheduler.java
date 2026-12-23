@@ -2,9 +2,11 @@ package com.am.marketdata.scheduler.service;
 
 import com.am.marketdata.service.SymbolOrchestratorService;
 import com.am.marketdata.service.websocket.service.StreamerManager;
+import java.util.List;
 import java.util.Set;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -41,6 +43,9 @@ public class StreamerScheduler {
     private final StreamerManager streamerManager;
     private final SymbolOrchestratorService symbolService;
     private final StringRedisTemplate redisTemplate;
+
+    @Value("${app.fno.allowlist:}")
+    private List<String> fnoAllowlist;
 
     /**
      * Redis key for the Indian market WebSocket vote.
@@ -111,5 +116,19 @@ public class StreamerScheduler {
         redisTemplate.opsForValue().set(INDIAN_VOTE_KEY, "false");
 
         log.info("✅ [StreamerScheduler] vote:indian = false set. Reconciler will disconnect if no global market is open.");
+    }
+
+    /**
+     * Daily F&O expiry refresh for the configured underlying allowlist.
+     */
+    @Scheduled(cron = "${scheduler.fno.refresh-cron:0 15 9 ? * MON-FRI}", zone = "Asia/Kolkata")
+    public void executeDailyFnoExpiryRefresh() {
+        if (fnoAllowlist == null || fnoAllowlist.isEmpty()) {
+            log.debug("[StreamerScheduler] No configured F&O allowlist; skipping daily expiry refresh");
+            return;
+        }
+        log.info("[StreamerScheduler] Refreshing F&O subscriptions for {} configured allowlist underlyings",
+                fnoAllowlist.size());
+        streamerManager.refreshSubscriptions();
     }
 }
