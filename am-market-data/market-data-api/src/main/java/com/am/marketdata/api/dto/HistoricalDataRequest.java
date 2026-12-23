@@ -8,6 +8,7 @@ import lombok.NoArgsConstructor;
 import java.util.Map;
 
 import com.am.marketdata.common.model.TimeFrame;
+import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.fasterxml.jackson.databind.annotation.JsonDeserialize;
@@ -32,6 +33,8 @@ public class HistoricalDataRequest {
     private String to;
 
     @Builder.Default
+    // Accept both "interval" (canonical) and "timeframe"/"timeFrame" aliases so callers don't silently default to 1m
+    @JsonAlias({"timeframe", "timeFrame"})
     @JsonDeserialize(using = TimeFrameDeserializer.class)
     private TimeFrame interval = TimeFrame.MINUTE;
 
