@@ -1209,6 +1209,11 @@ public class MarketDataCacheService {
                                 if (oi instanceof Number number && number.longValue() >= 0) {
                                     quote.setOi(number.longValue());
                                 }
+                                // Keep previousOi scoped to this instrument's quote entry.
+                                Object previousOi = latestData.get("previousOi");
+                                if (previousOi instanceof Number number && number.longValue() >= 0) {
+                                    quote.setPreviousOi(number.longValue());
+                                }
                                 Object oiDayHigh = latestData.get("oiDayHigh");
                                 if (oiDayHigh instanceof Number number && number.longValue() >= 0) {
                                     quote.setOiDayHigh(number.longValue());
@@ -2080,6 +2085,7 @@ public class MarketDataCacheService {
                 }
                 if (quote.getVolume() != null) cacheData.put("volume", quote.getVolume());
                 if (quote.getOi() != null) cacheData.put("oi", quote.getOi());
+                if (quote.getPreviousOi() != null) cacheData.put("previousOi", quote.getPreviousOi());
                 if (quote.getOiDayHigh() != null) cacheData.put("oiDayHigh", quote.getOiDayHigh());
                 if (quote.getOiDayLow() != null) cacheData.put("oiDayLow", quote.getOiDayLow());
                 if (quote.getAveragePrice() != null) cacheData.put("averagePrice", quote.getAveragePrice());

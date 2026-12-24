@@ -58,6 +58,9 @@ public class StockQuote {
     @JsonProperty("oi")
     private Long oi;
 
+    @JsonProperty("previous_oi")
+    private Long previousOi;
+
     @JsonProperty("oi_day_high")
     private Long oiDayHigh;
 

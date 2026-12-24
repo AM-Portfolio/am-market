@@ -146,6 +146,8 @@ public class StockDepthCheckpointService {
                 if (quote.getAveragePrice() != null) point.addField("average_price", quote.getAveragePrice());
                 if (quote.getTotalBuyQuantity() != null) point.addField("tbq", quote.getTotalBuyQuantity());
                 if (quote.getTotalSellQuantity() != null) point.addField("tsq", quote.getTotalSellQuantity());
+                if (quote.getLowerCircuitLimit() != null) point.addField("lower_circuit_limit", quote.getLowerCircuitLimit());
+                if (quote.getUpperCircuitLimit() != null) point.addField("upper_circuit_limit", quote.getUpperCircuitLimit());
                 if (quote.getPreviousClose() > 0) point.addField("previous_close", quote.getPreviousClose());
                 if (quote.getOhlc() != null) {
                     point.addField("open", quote.getOhlc().getOpen())
