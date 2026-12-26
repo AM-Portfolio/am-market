@@ -250,6 +250,8 @@ public class UpstoxMarketDataProvider implements MarketDataProvider {
                                 quote.setChangePercent(finiteOrNull(data.getChangePercent()));
                                 quote.setVolume(data.getVolume() != null && data.getVolume() >= 0 ? data.getVolume() : null);
                                 quote.setOi(data.getOi() != null && data.getOi() >= 0 ? data.getOi() : null);
+                                quote.setPreviousOi(data.getPreviousOi() != null && data.getPreviousOi() >= 0
+                                        ? data.getPreviousOi() : null);
                                 quote.setOiDayHigh(data.getOiDayHigh() != null && data.getOiDayHigh() >= 0
                                         ? data.getOiDayHigh() : null);
                                 quote.setOiDayLow(data.getOiDayLow() != null && data.getOiDayLow() >= 0
