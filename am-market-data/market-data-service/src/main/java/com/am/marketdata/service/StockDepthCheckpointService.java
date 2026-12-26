@@ -16,15 +16,18 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class StockDepthCheckpointService {
     private static final String MEASUREMENT = "stock_depth_snapshot";
+    private static final Pattern SAFE_FLUX_VALUE = Pattern.compile("^[A-Za-z0-9 _./-]+$");
 
     private final ObjectProvider<InfluxDBClient> influxClient;
     private final ObjectProvider<InfluxDBConfig> influxConfig;
@@ -35,6 +38,7 @@ public class StockDepthCheckpointService {
     private final Map<String, FnoSnapshot> fnoSaved = new ConcurrentHashMap<>();
 
     public void capture(String symbol, OHLCQuote quote) {
+        if (quote == null) return;
         captureFno(symbol, quote);
         String key = quote.getDepthInstrumentKey();
         if (key == null || !key.contains("_EQ|")
@@ -135,7 +139,7 @@ public class StockDepthCheckpointService {
                         .addTag("expiry", valueOrUnknown(quote.getExpiry()))
                         .addTag("strike", quote.getStrike() != null ? String.valueOf(quote.getStrike()) : "UNKNOWN")
                         .addTag("option_type", valueOrUnknown(quote.getOptionType()))
-                        .time(snapshot.providerTimestamp(), WritePrecision.NS)
+                        .time(snapshot.providerTimestamp().truncatedTo(ChronoUnit.MINUTES), WritePrecision.NS)
                         .addField("last_price", quote.getLastPrice())
                         .addField("provider_timestamp_ms", snapshot.providerTimestamp().toEpochMilli())
                         .addField("received_at_ms", snapshot.receivedAt().toEpochMilli())
@@ -176,7 +180,13 @@ public class StockDepthCheckpointService {
     }
 
     public Map<String, Object> getLatestOptionChainSnapshot(String underlyingSymbol, String formattedExpiry) {
-        if (underlyingSymbol == null || underlyingSymbol.isBlank()) {
+        // Reject blank or unexpected characters before interpolating values into Flux.
+        if (underlyingSymbol == null || underlyingSymbol.isBlank()
+                || !SAFE_FLUX_VALUE.matcher(underlyingSymbol).matches()) {
+            return java.util.Collections.emptyMap();
+        }
+        if (formattedExpiry != null && !formattedExpiry.isBlank()
+                && !SAFE_FLUX_VALUE.matcher(formattedExpiry).matches()) {
             return java.util.Collections.emptyMap();
         }
         InfluxDBClient client = influxClient.getIfAvailable();
@@ -186,15 +196,14 @@ public class StockDepthCheckpointService {
         }
 
         try {
-            String sanitizedUnderlying = underlyingSymbol.replace("\"", "");
             StringBuilder flux = new StringBuilder();
             flux.append("from(bucket: \"").append(config.getBucket()).append("\") ");
             flux.append("|> range(start: -7d) ");
             flux.append("|> filter(fn: (r) => r._measurement == \"fno_market_1m\" and r.underlying == \"")
-                    .append(sanitizedUnderlying).append("\") ");
+                    .append(underlyingSymbol).append("\") ");
             if (formattedExpiry != null && !formattedExpiry.isBlank()) {
                 flux.append("|> filter(fn: (r) => r.expiry == \"")
-                        .append(formattedExpiry.replace("\"", "")).append("\") ");
+                        .append(formattedExpiry).append("\") ");
             }
             flux.append("|> last()");
 
