@@ -66,10 +66,24 @@ public class StreamerManager implements StreamerListener {
     private final UpstoxV3FeedConverter v3FeedConverter;
     // Optional so existing deployments without Influx remain stream-safe.
     private com.am.marketdata.service.StockDepthCheckpointService depthCheckpointService;
+    // Optional so tests and deployments without Mongo instrument repo remain stream-safe.
+    private com.am.marketdata.provider.upstox.repo.UpstoxInstrumentRepository upstoxInstrumentRepository;
 
     @Autowired(required = false)
     void setDepthCheckpointService(com.am.marketdata.service.StockDepthCheckpointService service) {
         this.depthCheckpointService = service;
+    }
+
+    @Autowired(required = false)
+    void setUpstoxInstrumentRepository(com.am.marketdata.provider.upstox.repo.UpstoxInstrumentRepository repository) {
+        this.upstoxInstrumentRepository = repository;
+    }
+
+    @Value("${app.fno.allowlist:}")
+    private List<String> fnoAllowlist;
+
+    void setFnoAllowlist(List<String> fnoAllowlist) {
+        this.fnoAllowlist = fnoAllowlist;
     }
 
     @Value("${market.websocket.reconnect-initial-delay-ms:5000}")
@@ -202,6 +216,10 @@ public class StreamerManager implements StreamerListener {
             // A transient global-config DB failure must not prevent existing NSE/equity subscriptions.
             log.warn("StreamerManager", "Could not load global index subscriptions; retaining existing subscriptions", e);
         }
+
+        // Merge up to 3 nearest non-expired monthly FUT contracts per allowlisted underlying.
+        // Blank/empty app.fno.allowlist acts as an instant kill switch (adds 0 keys).
+        symbols.addAll(resolveNearestFuturesInstrumentKeys());
 
         if (!symbols.isEmpty()) {
             this.subscribedSymbols.clear();
@@ -907,5 +925,64 @@ public class StreamerManager implements StreamerListener {
             ));
         }
         return indices;
+    }
+
+    /**
+     * Resolves the 3 nearest non-expired monthly FUT instrument keys (NSE_FO / BSE_FO)
+     * for each underlying in {@code app.fno.allowlist}.
+     * Returns an empty set when the allowlist is blank/empty so existing equity streaming is unaffected.
+     */
+    Set<String> resolveNearestFuturesInstrumentKeys() {
+        return resolveNearestFuturesInstrumentKeys(
+                fnoAllowlist,
+                java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")));
+    }
+
+    Set<String> resolveNearestFuturesInstrumentKeys(List<String> allowlist, java.time.LocalDate todayIst) {
+        if (allowlist == null || allowlist.isEmpty() || upstoxInstrumentRepository == null) {
+            return Collections.emptySet();
+        }
+        long startOfTodayIstMs = todayIst.atStartOfDay(java.time.ZoneId.of("Asia/Kolkata"))
+                .toInstant()
+                .toEpochMilli();
+        Set<String> result = new java.util.LinkedHashSet<>();
+        Set<String> seenUnderlyings = new HashSet<>();
+
+        for (String raw : allowlist) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String underlying = raw.trim().toUpperCase(java.util.Locale.ROOT);
+            if (!seenUnderlyings.add(underlying)) {
+                continue;
+            }
+            try {
+                List<com.am.marketdata.common.model.UpstoxInstrument> contracts =
+                        upstoxInstrumentRepository.findByAssetSymbolAndInstrumentType(underlying, "FUT");
+                if (contracts == null || contracts.isEmpty()) {
+                    continue;
+                }
+                contracts.stream()
+                        .filter(java.util.Objects::nonNull)
+                        .filter(c -> c.getInstrumentKey() != null && !c.getInstrumentKey().isBlank())
+                        .filter(c -> {
+                            String seg = c.getSegment();
+                            return seg != null && ("NSE_FO".equalsIgnoreCase(seg) || "BSE_FO".equalsIgnoreCase(seg));
+                        })
+                        .filter(c -> !Boolean.TRUE.equals(c.getWeekly()))
+                        .filter(c -> c.getExpiry() != null && c.getExpiry() >= startOfTodayIstMs)
+                        .sorted(java.util.Comparator
+                                .comparingLong(com.am.marketdata.common.model.UpstoxInstrument::getExpiry)
+                                .thenComparing(com.am.marketdata.common.model.UpstoxInstrument::getInstrumentKey))
+                        .map(com.am.marketdata.common.model.UpstoxInstrument::getInstrumentKey)
+                        .distinct()
+                        .limit(3)
+                        .forEach(result::add);
+            } catch (Exception e) {
+                // Keep equity/index streaming alive if F&O instrument lookup fails for one underlying.
+                log.warn("StreamerManager", "Could not resolve FUT contracts for " + underlying, e);
+            }
+        }
+        return result;
     }
 }
