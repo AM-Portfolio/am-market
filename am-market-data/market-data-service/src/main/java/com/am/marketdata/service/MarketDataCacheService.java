@@ -773,9 +773,11 @@ public class MarketDataCacheService {
 
             for (Map.Entry<String, OHLCQuote> entry : ohlcData.entrySet()) {
                 String fullSymbol = entry.getKey();
-                // Remove all exchange prefixes (NSE_EQ:, NSE:, etc.)
-                String symbol = fullSymbol.contains(":") ? fullSymbol.substring(fullSymbol.indexOf(":") + 1)
-                        : fullSymbol;
+                // Strip both '|' (e.g. NSE_FO|58884) and ':' prefixes so cache writes match getOHLCFromCache reads.
+                String symbol = normalizeSymbol(fullSymbol);
+                if (symbol == null || symbol.isEmpty()) {
+                    continue;
+                }
                 OHLCQuote quote = entry.getValue();
 
                 if (quote == null || quote.getOhlc() == null) {
@@ -1104,7 +1106,8 @@ public class MarketDataCacheService {
                 cleanSymbol = parts[1];
             }
             cleanSymbol = cleanSymbol.toUpperCase().trim();
-            exchange = exchange.toUpperCase().trim();
+            // Match cacheLatestPrices key format (NSE_FO|58884 -> NSE:58884) so forceRefresh overwrites are read back.
+            exchange = canonicalExchange(raw);
             exchanges.add(exchange);
 
             // Primary: market:latest-price:EXCHANGE:SYMBOL
@@ -2225,7 +2228,9 @@ public class MarketDataCacheService {
                         raw = parts[1];
                     }
                     String cleanSymbol = raw.trim().toUpperCase();
-                    primaryKeys.add("market:latest-price:" + exchange.trim().toUpperCase() + ":" + cleanSymbol);
+                    // Match cacheLatestPrices key format (NSE_FO|58884 -> NSE:58884).
+                    exchange = canonicalExchange(symbol);
+                    primaryKeys.add("market:latest-price:" + exchange + ":" + cleanSymbol);
                     if ("NSE".equalsIgnoreCase(exchange)) { fallbackKeys.add("market:latest-price:" + cleanSymbol); }
                 }
                 List<String> keys = new ArrayList<>(chunk.size() * 2);
