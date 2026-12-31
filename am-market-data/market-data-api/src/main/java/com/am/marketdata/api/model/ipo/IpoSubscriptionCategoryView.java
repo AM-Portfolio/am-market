@@ -1,6 +1,5 @@
 package com.am.marketdata.api.model.ipo;
 
-import io.swagger.v3.oas.annotations.media.ArraySchema;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -35,7 +34,7 @@ public class IpoSubscriptionCategoryView {
     @Schema(example = "5.0")
     private Double times;
 
-    @ArraySchema(schema = @Schema(implementation = IpoSubscriptionCategoryView.class))
+    @Schema(hidden = true)
     @Builder.Default
     private List<IpoSubscriptionCategoryView> children = new ArrayList<>();
 }
